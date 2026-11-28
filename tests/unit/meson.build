@@ -36,6 +36,7 @@ testunit_unit_sources = files('''
     mme-enb-id-test.c
     mme-s10-route-test.c
     mme-s10-handler-test.c
+    mme-s10-context-test.c
     amf-eir-test.c
     amf-registration-test.c
     amf-namf-test.c

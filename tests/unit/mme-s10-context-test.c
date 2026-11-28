@@ -1,0 +1,213 @@
+/*
+ * Copyright (C) 2026 by Open5GS contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include "mme/mme-s10-context.h"
+#include "core/abts.h"
+
+static void s10_eps_security_context_test(abts_case *tc, void *data)
+{
+    mme_ue_t *source, *target;
+    uint8_t encoded[MME_S10_MM_CONTEXT_MAX_LEN] = {0};
+    uint8_t tampered[MME_S10_MM_CONTEXT_MAX_LEN] = {0};
+    size_t written = 0;
+    int i;
+
+    source = ogs_calloc(1, sizeof(*source));
+    target = ogs_calloc(1, sizeof(*target));
+    ABTS_PTR_NOTNULL(tc, source);
+    ABTS_PTR_NOTNULL(tc, target);
+    if (!source || !target)
+        goto cleanup;
+
+    source->security_context_available = 1;
+    source->nas_eps.mme.ksi = 2;
+    source->nas_eps.mme.tsc = 0;
+    source->selected_int_algorithm = 2;
+    source->selected_enc_algorithm = 2;
+    source->dl_count = 0x000234;
+    source->ul_count.i32 = 0x003456;
+    source->ul_count_accepted = true;
+    source->nhcc = 6;
+    source->ue_network_capability.length = 2;
+    source->ue_network_capability.eea = 0xF0;
+    source->ue_network_capability.eia = 0xF0;
+    source->ms_network_capability.length = 2;
+    for (i = 0; i < OGS_SHA256_DIGEST_SIZE; i++) {
+        source->kasme[i] = i + 1;
+        source->nh[i] = i ^ 0xA5;
+    }
+
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_mm_context_encode(
+                source, encoded, sizeof(encoded), &written));
+    ABTS_TRUE(tc, written >= 80);
+    /* MM Context type 107 VALUE starts with Security Mode 4 and NHI=1. */
+    ABTS_INT_EQUAL(tc, 0x92, encoded[0]);
+    ABTS_INT_EQUAL(tc, 0, encoded[1]); /* no old context/vectors */
+    ABTS_INT_EQUAL(tc, 0x22, encoded[2]); /* 128-EIA2, 128-EEA2 */
+    ABTS_INT_EQUAL(tc, 0x00, encoded[3]);
+    ABTS_INT_EQUAL(tc, 0x02, encoded[4]);
+    ABTS_INT_EQUAL(tc, 0x34, encoded[5]);
+    ABTS_INT_EQUAL(tc, 0, encoded[41]); /* DRX parameter */
+    ABTS_INT_EQUAL(tc, 0, encoded[42]);
+    ABTS_INT_EQUAL(tc, 6, encoded[75]); /* NCC */ /* NH chaining counter */
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_mm_context_decode(target, encoded, written));
+    ABTS_INT_EQUAL(tc, source->nas_eps.mme.ksi,
+            target->nas_eps.mme.ksi);
+    ABTS_INT_EQUAL(tc, source->nhcc, target->nhcc);
+    ABTS_INT_EQUAL(tc, source->dl_count, target->dl_count);
+    ABTS_INT_EQUAL(tc, source->ul_count.i32, target->ul_count.i32);
+    ABTS_INT_EQUAL(tc, 0,
+            memcmp(source->kasme, target->kasme, sizeof(source->kasme)));
+    ABTS_INT_EQUAL(tc, 0,
+            memcmp(source->nh, target->nh, sizeof(source->nh)));
+    ABTS_INT_EQUAL(tc, source->ue_network_capability.eea,
+            target->ue_network_capability.eea);
+    ABTS_INT_EQUAL(tc, 2, target->selected_int_algorithm);
+    ABTS_TRUE(tc, target->security_context_available);
+
+    /* No partial writes are permitted when input is malformed. */
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_mm_context_decode(target, encoded, written - 1));
+    memcpy(tampered, encoded, written);
+    tampered[1] = 1; /* old security context is unsupported */
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_mm_context_decode(target, tampered, written));
+    memcpy(tampered, encoded, written);
+    tampered[0] = 0; /* invalid security context type */
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_mm_context_decode(target, tampered, written));
+
+    source->ul_count.i32 = 0x1000000;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_mm_context_encode(
+                source, encoded, sizeof(encoded), &written));
+    source->ul_count.i32 = 0x1234;
+    source->nas_eps.mme.ksi = OGS_NAS_KSI_NO_KEY_IS_AVAILABLE;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_mm_context_encode(
+                source, encoded, sizeof(encoded), &written));
+
+cleanup:
+    if (source) {
+        memset(source->kasme, 0, sizeof(source->kasme));
+        ogs_free(source);
+    }
+    if (target) {
+        memset(target->kasme, 0, sizeof(target->kasme));
+        ogs_free(target);
+    }
+}
+
+/* Validate that a real existing home-PGW anchor and allocated PAA
+ * survive the grouped Forward Relocation codec unchanged. */
+static void s10_ipv4_pdn_context_test(abts_case *tc, void *data)
+{
+    mme_sess_t *sess;
+    mme_bearer_t *bearer;
+    ogs_session_t *session;
+    mme_s10_pdn_storage_t storage;
+    ogs_gtp2_message_t *tx, *rx;
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint32_t pgw_teid;
+    int rc;
+
+    sess = ogs_calloc(1, sizeof(*sess));
+    bearer = ogs_calloc(1, sizeof(*bearer));
+    session = ogs_calloc(1, sizeof(*session));
+    tx = ogs_calloc(1, sizeof(*tx));
+    rx = ogs_calloc(1, sizeof(*rx));
+    ABTS_PTR_NOTNULL(tc, sess);
+    ABTS_PTR_NOTNULL(tc, bearer);
+    ABTS_PTR_NOTNULL(tc, session);
+    ABTS_PTR_NOTNULL(tc, tx);
+    ABTS_PTR_NOTNULL(tc, rx);
+    if (!sess || !bearer || !session || !tx || !rx)
+        goto cleanup;
+
+    ogs_list_init(&sess->bearer_list);
+    ogs_list_add(&sess->bearer_list, bearer);
+    sess->session = session;
+    session->name = "internet";
+    session->qos.index = 9;
+    session->qos.arp.priority_level = 8;
+    sess->paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    sess->paa.addr = htobe32(0x0a141e28);
+    sess->pgw_s5c_ip.ipv4 = 1;
+    sess->pgw_s5c_ip.addr = htobe32(0xc000020a);
+    sess->pgw_s5c_teid = 0x11223344;
+    bearer->ebi = 5;
+    bearer->pgw_s5u_ip.ipv4 = 1;
+    bearer->pgw_s5u_ip.addr = htobe32(0xc000020b);
+    bearer->pgw_s5u_teid = 0x55667788;
+
+    tx->h.type = OGS_GTP2_FORWARD_RELOCATION_REQUEST_TYPE;
+    ABTS_INT_EQUAL(tc, OGS_OK,
+        mme_s10_build_ipv4_pdn(sess,
+            &tx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0],
+            &storage));
+    ABTS_INT_EQUAL(tc, OGS_OK,
+        mme_s10_validate_ipv4_pdn(
+            &tx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0]));
+    pkbuf = ogs_gtp2_build_msg(tx);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    if (!pkbuf)
+        goto cleanup;
+
+    rc = ogs_tlv_parse_msg(&rx->forward_relocation_request,
+            &ogs_gtp2_tlv_desc_forward_relocation_request,
+            pkbuf, OGS_TLV_MODE_T1_L2_I1);
+    ABTS_INT_EQUAL(tc, OGS_OK, rc);
+    if (rc == OGS_OK) {
+        ogs_gtp2_tlv_pdn_connection_t *got =
+            &rx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0];
+        ogs_gtp2_tlv_f_teid_t *pgw =
+            &got->pgw_s5_s8_ip_address_for_control_plane_or_pmip;
+
+        ABTS_INT_EQUAL(tc, 1, got->presence);
+        ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_validate_ipv4_pdn(got));
+        ABTS_INT_EQUAL(tc, 0, memcmp(got->ipv4_address.data,
+                    &sess->paa.addr, sizeof(sess->paa.addr)));
+        ABTS_INT_EQUAL(tc, 5, got->linked_eps_bearer_id.u8);
+        ABTS_INT_EQUAL(tc, 5, got->bearer_contexts[0].eps_bearer_id.u8);
+        memcpy(&pgw_teid, (uint8_t *)pgw->data + 1, sizeof(pgw_teid));
+        ABTS_INT_EQUAL(tc, sess->pgw_s5c_teid, be32toh(pgw_teid));
+    }
+
+    /* The MVP must reject a second dedicated EPS bearer rather than
+     * silently dropping it while claiming seamless session continuity. */
+    tx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0].
+        bearer_contexts[1].presence = 1;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+        mme_s10_validate_ipv4_pdn(
+            &tx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0]));
+    ogs_list_remove(&sess->bearer_list, bearer);
+    ogs_list_add(&sess->bearer_list, bearer);
+    bearer->ebi = 0;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+        mme_s10_build_ipv4_pdn(sess,
+            &tx->forward_relocation_request.mme_sgsn_amf_ue_eps_pdn_connections[0],
+            &storage));
+
+cleanup:
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    if (sess && bearer)
+        ogs_list_remove(&sess->bearer_list, bearer);
+    if (sess) ogs_free(sess);
+    if (bearer) ogs_free(bearer);
+    if (session) ogs_free(session);
+    if (tx) ogs_free(tx);
+    if (rx) ogs_free(rx);
+}
+
+abts_suite *test_mme_s10_context(abts_suite *suite)
+{
+    suite = ADD_SUITE(suite)
+    abts_run_test(suite, s10_eps_security_context_test, NULL);
+    abts_run_test(suite, s10_ipv4_pdn_context_test, NULL);
+    return suite;
+}

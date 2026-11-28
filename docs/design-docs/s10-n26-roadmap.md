@@ -140,6 +140,33 @@ handover in the reverse direction. Packet loss during the interruption
 must be measured; the required result is *session continuity*, not a
 claim of strictly zero lost packets.
 
+#### Progress checkpoint — 28 November 2026 (M1-B context building)
+
+Added \`src/mme/mme-s10-context.[ch]\` and tests on \`rdc-worker-02\`
+through the Heimdall Worker 02 connector (the older Remote Desktop
+Commander connection is offline). The restricted EPS MM Context
+encoder/decoder handles current native KASME/eKSI, DL/UL NAS COUNT,
+NH/NCC, selected NAS algorithms and UE/MS capability octets;
+rejects old keys and authentication vectors, malformed/unsupported
+fields and truncation; and derives NAS keys on import.
+A two-octet DRX parameter is included per TS 29.274 §8.38.
+
+The initial IPv4 PDN Connection builder carries the **existing** UE
+IPv4 PAA, APN, linked EBI, bearer QoS, and the source P-GW S5/S8
+control and user-plane F-TEIDs. Decoder/validator rejects unsupported
+additional bearers. Unit tests exercise EPS MM Context and grouped
+Forward Relocation PDN Connection build/parse round-trips with matching
+original PAA and P-GW TEID.
+
+\`ninja -C build src/mme/libmme.a\` and \`ninja -C build
+tests/unit/unit\` passed, and \`meson test -C build --no-rebuild --suite
+unit\` passed all four test executables.
+
+**Not operational yet:** these are reusable context construction
+functions, not yet wired to the live source/target S10 relocation state
+machine, S1AP remote-MME handover, S11 inter-SGW session relocation or
+S5/S8 P-GW continuity. No two-MME live handover test has passed.
+
 #### Mandatory source-MME procedure
 
 1. In `src/mme/s1ap-handler.c`, parse the target eNB Global ID and
