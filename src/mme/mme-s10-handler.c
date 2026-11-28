@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "mme-s10-handler.h"
+#include "mme-s10-source.h"
 
 /* A response's TEID is the sender's control-plane TEID, NOT the TEID in
  * the incoming GTP-C header. Zero is used if no valid sender F-TEID is
@@ -36,6 +37,9 @@ void mme_s10_handle_message(
     switch (message->h.type) {
     case OGS_GTP2_ECHO_REQUEST_TYPE:
         break;
+    case OGS_GTP2_FORWARD_RELOCATION_RESPONSE_TYPE:
+        mme_s10_handle_forward_relocation_response(gnode, message);
+        return;
     case OGS_GTP2_ECHO_RESPONSE_TYPE:
         /* Echo transmission/response correlation can be enabled when
          * proactive S10 peer liveness probing is implemented. */

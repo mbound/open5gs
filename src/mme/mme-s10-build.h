@@ -1,0 +1,35 @@
+/*
+ * Copyright (C) 2026 by Open5GS contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef MME_S10_BUILD_H
+#define MME_S10_BUILD_H
+
+#include "mme-s10-context.h"
+
+#define MME_S10_TARGET_ID_MACRO_LEN 9
+#define MME_S10_TRANSPARENT_MAX_LEN 4096
+
+/* Valid only for the one-IPv4-PDN/one-default-EBI MVP profile.
+ * Returns a self-contained encoded GTPv2-C message body (the caller
+ * supplies the GTPv2-C header through the standard transaction engine).
+ */
+ogs_pkbuf_t *mme_s10_build_forward_relocation_request(
+        const mme_ue_t *source,
+        const mme_sess_t *session,
+        const ogs_eps_tai_t *target_tai,
+        uint32_t target_enb_id,
+        const ogs_ip_t *source_s10_ip, uint32_t source_s10_teid,
+        const ogs_ip_t *source_sgw_ip, uint32_t source_sgw_teid,
+        const uint8_t *source_to_target, size_t container_len,
+        const S1AP_Cause_t *s1ap_cause);
+
+/* Admission preflight only: fail closed on missing or wrong PLMN/TAI,
+ * unsupported security or PDN context. Does NOT allocate a UE.
+ */
+int mme_s10_preflight_forward_relocation(
+        const ogs_gtp2_forward_relocation_request_t *req,
+        const ogs_eps_tai_t *expected_tai,
+        uint32_t expected_enb_id);
+
+#endif

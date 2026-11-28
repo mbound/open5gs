@@ -27,6 +27,7 @@
 #include "sgsap-types.h"
 #include "sgsap-path.h"
 
+#include "mme-s10-source.h"
 #include "mme-s11-build.h"
 #include "s1ap-build.h"
 #include "s1ap-handler.h"
@@ -3516,13 +3517,59 @@ static void s1ap_handle_handover_required_intralte(enb_ue_t *source_ue,
 
     target_enb = mme_enb_find_by_enb_id(target_enb_id);
     if (target_enb == NULL) {
-        ogs_error("Handover required : cannot find target eNB-id[0x%x]",
-                    target_enb_id);
-        r = s1ap_send_handover_preparation_failure(source_ue,
-                S1AP_Cause_PR_radioNetwork,
-                S1AP_CauseRadioNetwork_unknown_targetID);
-        ogs_expect(r == OGS_OK);
-        ogs_assert(r != OGS_ERROR);
+        /* The target may belong to another MME, including another PLMN.
+         * Use the selected TAI to resolve a configured S10 peer; never
+         * interpret an absent local eNB as a reason to create a new PDN.
+         * Intra-MME handovers retain the original code path below. */
+        S1AP_TargeteNB_ID_t *remote_target = TargetID->choice.targeteNB_ID;
+        S1AP_TAI_t *selected_tai =
+            remote_target ? remote_target->selected_TAI : NULL;
+        ogs_nas_plmn_id_t nas_plmn;
+        ogs_eps_tai_t eps_tai = {0};
+        uint16_t tac;
+
+        if (!remote_target || !remote_target->global_ENB_ID ||
+                !remote_target->global_ENB_ID->eNB_ID ||
+                remote_target->global_ENB_ID->eNB_ID->present !=
+                    S1AP_ENB_ID_PR_macroENB_ID ||
+                !selected_tai ||
+                selected_tai->pLMNidentity.size != OGS_PLMN_ID_LEN ||
+                selected_tai->tAC.size != sizeof(tac) ||
+                !selected_tai->pLMNidentity.buf ||
+                !selected_tai->tAC.buf) {
+            ogs_warn("Unsupported/malformed remote S10 target identifier");
+            r = s1ap_send_handover_preparation_failure(source_ue,
+                    S1AP_Cause_PR_radioNetwork,
+                    S1AP_CauseRadioNetwork_unknown_targetID);
+            ogs_expect(r == OGS_OK);
+            return;
+        }
+
+        memcpy(&nas_plmn, selected_tai->pLMNidentity.buf,
+                OGS_PLMN_ID_LEN);
+        ogs_nas_to_plmn_id(&eps_tai.plmn_id, &nas_plmn);
+        memcpy(&tac, selected_tai->tAC.buf, sizeof(tac));
+        eps_tai.tac = be16toh(tac);
+
+        if (!mme_s10_peer_find_by_tai(&eps_tai)) {
+            ogs_warn("No configured S10 target for TAC[%u]", eps_tai.tac);
+            r = s1ap_send_handover_preparation_failure(source_ue,
+                    S1AP_Cause_PR_radioNetwork,
+                    S1AP_CauseRadioNetwork_unknown_targetID);
+            ogs_expect(r == OGS_OK);
+            return;
+        }
+        r = mme_s10_start_forward_relocation(
+                source_ue, &eps_tai, target_enb_id,
+                Source_ToTarget_TransparentContainer->buf,
+                Source_ToTarget_TransparentContainer->size, Cause);
+        if (r != OGS_OK) {
+            ogs_error("S10 Forward Relocation preparation failed");
+            r = s1ap_send_handover_preparation_failure(source_ue,
+                    S1AP_Cause_PR_radioNetwork,
+                    S1AP_CauseRadioNetwork_ho_failure_in_target_EPC_eNB_or_target_system);
+            ogs_expect(r == OGS_OK);
+        }
         return;
     }
 

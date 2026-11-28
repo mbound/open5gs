@@ -1,0 +1,165 @@
+/*
+ * Copyright (C) 2026 by Open5GS contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include "mme/mme-s10-build.h"
+#include "core/abts.h"
+
+static void s10_forward_relocation_body_test(abts_case *tc, void *data)
+{
+    mme_ue_t *ue = NULL;
+    mme_sess_t *sess = NULL;
+    mme_bearer_t *bearer = NULL;
+    ogs_session_t *session = NULL;
+    ogs_gtp2_message_t *decoded = NULL;
+    ogs_pkbuf_t *packet = NULL;
+    ogs_eps_tai_t target = {0}, wrong = {0};
+    ogs_ip_t source_ip = {0}, sgw_ip = {0};
+    uint8_t imsi[] = { 0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0x11 };
+    uint8_t ran[] = { 0x32, 0x11, 0x98, 0x00 };
+    S1AP_Cause_t cause = {0};
+
+    const ogs_gtp2_forward_relocation_request_t *r;
+    uint32_t teid;
+    int i, rc;
+
+    ue = ogs_calloc(1, sizeof(*ue));
+    sess = ogs_calloc(1, sizeof(*sess));
+    bearer = ogs_calloc(1, sizeof(*bearer));
+    session = ogs_calloc(1, sizeof(*session));
+    decoded = ogs_calloc(1, sizeof(*decoded));
+    ABTS_TRUE(tc, ue && sess && bearer && session && decoded);
+    if (!ue || !sess || !bearer || !session || !decoded)
+        goto done;
+
+    ue->security_context_available = 1;
+    ue->nas_eps.mme.tsc = 0;
+    ue->nas_eps.mme.ksi = 2;
+    ue->selected_int_algorithm = 2;
+    ue->selected_enc_algorithm = 2;
+    ue->ul_count_accepted = 1;
+    ue->ul_count.i32 = 0x1122;
+    ue->dl_count = 0x3344;
+    ue->nhcc = 3;
+    ue->ue_network_capability.length = 2;
+    ue->ue_network_capability.eea = 0xf0;
+    ue->ue_network_capability.eia = 0xf0;
+    memcpy(ue->imsi, imsi, sizeof(imsi));
+    ue->imsi_len = sizeof(imsi);
+    for (i = 0; i < OGS_SHA256_DIGEST_SIZE; i++) {
+        ue->kasme[i] = i;
+        ue->nh[i] = i ^ 0xAA;
+    }
+
+    ogs_list_init(&sess->bearer_list);
+    ogs_list_add(&sess->bearer_list, bearer);
+    sess->session = session;
+    session->name = "internet";
+    session->qos.index = 9;
+    session->qos.arp.priority_level = 8;
+    sess->paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    sess->paa.addr = htobe32(0x0a140a14);
+    sess->pgw_s5c_ip.ipv4 = 1;
+    sess->pgw_s5c_ip.addr = htobe32(0xc000020a);
+    sess->pgw_s5c_teid = 0x34567;
+    bearer->ebi = 5;
+    bearer->pgw_s5u_ip.ipv4 = 1;
+    bearer->pgw_s5u_ip.addr = htobe32(0xc000020b);
+    bearer->pgw_s5u_teid = 0x11223344;
+
+    ogs_plmn_id_build(&target.plmn_id, 999, 70, 2);
+    target.tac = 0x1234;
+    source_ip.ipv4 = 1;
+    source_ip.addr = htobe32(0xc633640a);
+    sgw_ip.ipv4 = 1;
+    sgw_ip.addr = htobe32(0xc633640b);
+
+    cause.present = S1AP_Cause_PR_radioNetwork;
+    cause.choice.radioNetwork = S1AP_CauseRadioNetwork_handover_desirable_for_radio_reason;
+    packet = mme_s10_build_forward_relocation_request(ue, sess,
+            &target, 0xabcde, &source_ip, 0x314159,
+            &sgw_ip, 0x271828, ran, sizeof(ran), &cause);
+    ABTS_PTR_NOTNULL(tc, packet);
+    if (!packet)
+        goto done;
+    rc = ogs_tlv_parse_msg(&decoded->forward_relocation_request,
+            &ogs_gtp2_tlv_desc_forward_relocation_request,
+            packet, OGS_TLV_MODE_T1_L2_I1);
+    ABTS_INT_EQUAL(tc, OGS_OK, rc);
+    if (rc != OGS_OK)
+        goto done;
+    r = &decoded->forward_relocation_request;
+
+    ABTS_INT_EQUAL(tc, 1, r->mme_sgsn_amf_ue_mm_context.presence);
+    ABTS_INT_EQUAL(tc, 1, r->target_identification.presence);
+    ABTS_INT_EQUAL(tc, 9, r->target_identification.len);
+    ABTS_INT_EQUAL(tc, 1,
+            ((const uint8_t *)r->target_identification.data)[0]);
+    ABTS_INT_EQUAL(tc, 0x0a,
+            ((const uint8_t *)r->target_identification.data)[4]);
+    ABTS_INT_EQUAL(tc, 0xbc,
+            ((const uint8_t *)r->target_identification.data)[5]);
+    ABTS_INT_EQUAL(tc, 0xde,
+            ((const uint8_t *)r->target_identification.data)[6]);
+    ABTS_INT_EQUAL(tc, 0x12,
+            ((const uint8_t *)r->target_identification.data)[7]);
+    ABTS_INT_EQUAL(tc, 0x34,
+            ((const uint8_t *)r->target_identification.data)[8]);
+    ABTS_INT_EQUAL(tc, 1, r->s1_ap_cause.presence);
+    ABTS_INT_EQUAL(tc, 2, r->s1_ap_cause.len);
+    ABTS_INT_EQUAL(tc, 0, ((const uint8_t *)r->s1_ap_cause.data)[0]);
+    ABTS_INT_EQUAL(tc, cause.choice.radioNetwork,
+            ((const uint8_t *)r->s1_ap_cause.data)[1]);
+    ABTS_INT_EQUAL(tc, 3,
+            ((const uint8_t *)r->e_utran_transparent_container.data)[0]);
+    ABTS_INT_EQUAL(tc, sizeof(ran)+1,
+            r->e_utran_transparent_container.len);
+    ABTS_INT_EQUAL(tc, OGS_GTP2_F_TEID_S10_MME_GTP_C,
+            ((ogs_gtp2_f_teid_t *)
+                r->sender_s_f_teid_for_control_plane.data)->interface_type);
+    memcpy(&teid, (const uint8_t *)
+            r->sender_s_f_teid_for_control_plane.data+1,
+            sizeof(teid));
+    ABTS_INT_EQUAL(tc, 0x314159, be32toh(teid));
+
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_preflight_forward_relocation(r, &target, 0xabcde));
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_preflight_forward_relocation(r, &target, 0xabcdf));
+    ogs_plmn_id_build(&wrong.plmn_id, 999, 70, 3);
+    wrong.tac = target.tac;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_preflight_forward_relocation(r, &wrong, 0xabcde));
+    wrong = target;
+    wrong.tac++;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_preflight_forward_relocation(r, &wrong, 0xabcde));
+
+    /* Unsupported additional PDN must never disappear during transfer. */
+    decoded->forward_relocation_request.
+        mme_sgsn_amf_ue_eps_pdn_connections[1].presence = 1;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_preflight_forward_relocation(
+                &decoded->forward_relocation_request, &target, 0xabcde));
+
+done:
+    if (packet) ogs_pkbuf_free(packet);
+    if (sess && bearer)
+        ogs_list_remove(&sess->bearer_list, bearer);
+    if (session) ogs_free(session);
+    if (sess) ogs_free(sess);
+    if (bearer) ogs_free(bearer);
+    if (ue) {
+        memset(ue->kasme, 0, sizeof(ue->kasme));
+        memset(ue->nh, 0, sizeof(ue->nh));
+        ogs_free(ue);
+    }
+    if (decoded) ogs_free(decoded);
+}
+
+abts_suite *test_mme_s10_build(abts_suite *suite)
+{
+    suite = ADD_SUITE(suite)
+    abts_run_test(suite, s10_forward_relocation_body_test, NULL);
+    return suite;
+}

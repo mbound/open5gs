@@ -1,0 +1,24 @@
+/*
+ * Copyright (C) 2026 by Open5GS contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef MME_S10_SOURCE_H
+#define MME_S10_SOURCE_H
+
+#include "mme-s10-build.h"
+
+/* Sends a validated source Forward Relocation Request (133).
+ * The target acceptance/HO Command procedure is NOT implemented yet.
+ * An unsupported response or timeout fails the S1AP handover preparation
+ * without deleting or re-establishing the source PDN connection.
+ */
+int mme_s10_start_forward_relocation(
+        enb_ue_t *source_ue, const ogs_eps_tai_t *tai,
+        uint32_t target_enb_id,
+        const uint8_t *container, size_t container_len,
+        const S1AP_Cause_t *cause);
+
+/* Dispatch only responses to locally initiated source handovers. */
+void mme_s10_handle_forward_relocation_response(
+        ogs_gtp_node_t *gnode, ogs_gtp2_message_t *message);
+#endif

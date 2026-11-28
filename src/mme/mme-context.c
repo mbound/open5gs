@@ -3779,6 +3779,7 @@ enb_ue_t *enb_ue_add(mme_enb_t *enb, uint32_t enb_ue_s1ap_id)
     enb_ue->index = ogs_pool_index(&enb_ue_pool, enb_ue);
     ogs_assert(enb_ue->index > 0 && enb_ue->index <= ogs_global_conf()->max.ue);
 
+    enb_ue->s10_xact_id = OGS_INVALID_POOL_ID;
     enb_ue->enb_ue_s1ap_id = enb_ue_s1ap_id;
     enb_ue->mme_ue_s1ap_id = enb_ue->index;
 

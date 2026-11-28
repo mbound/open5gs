@@ -355,6 +355,7 @@ struct enb_ue_s {
     S1AP_HandoverType_t handover_type;
     ogs_pool_id_t source_ue_id;
     ogs_pool_id_t target_ue_id;
+    ogs_pool_id_t s10_xact_id; /* Pending source relocation; invalid if idle */
 
     /* Use mme_ue->tai, mme_ue->e_cgi.
      * Do not access enb_ue->saved.tai enb_ue->saved.e_cgi.

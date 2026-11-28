@@ -213,6 +213,51 @@ S5/S8 P-GW continuity. No two-MME live handover test has passed.
    including idempotent rollback; delayed/duplicate S10 responses
    must not resurrect a canceled UE context.
 
+#### Source-MME Forward Relocation checkpoint — 28 November 2026
+
+Added a complete *message-body construction and transmission attempt*
+for the constrained S10 IPv4 profile. Implemented modules:
+
+- \`mme-s10-build.[ch]\`: Forward Relocation Request (133) with source
+  IMSI, source S10 CP F-TEID, source SGW S11 CP F-TEID, restricted native
+  EPS MM Context, original IPv4 PDN/PAA, existing home-PGW S5/S8 CP/UP
+  F-TEIDs, target Macro eNB ID, selected TAI/PLMN, Source-to-Target
+  E-UTRAN transparent container (F-Container type 3), and S1AP F-Cause.
+  A target-side \`preflight\` checks exact PLMN/TAC/eNB, mandatory F-TEIDs,
+  source RAN container, session anchor and supported security profile
+  before any target UE allocation.
+- \`mme-s10-source.[ch]\`: initiates a GTPv2-C local-originator transaction
+  to a statically configured S10 peer, assigns a per-UE S10 control TEID,
+  correlates source response with transaction and S1AP UE identity, and
+  handles timeouts without deleting or re-establishing the source PDN.
+- \`s1ap-handler.c\`: if the selected target Macro eNB is not attached to
+  this MME, the Handover Required now parses its selected TAI and
+  dispatches to a matching statically configured S10 peer. Existing
+  intra-MME handover is unchanged. Unconfigured/unsupported targets fail
+  closed with S1AP Handover Preparation Failure.
+- \`mme-s10-handler.c\`: routes matched Forward Relocation Responses back
+  to the source procedure. Negative responses cause preparation failure
+  without disturbing the source bearer. An accepted response is still
+  rejected locally rather than prematurely releasing bearer state.
+- \`tests/unit/mme-s10-build-test.c\`: builds/parses the full constrained
+  request body and verifies sender TEID, PLMN and Macro eNB/TAC,
+  E-UTRAN transparent container, S1AP F-Cause, and refusal of wrong
+  targets or additional PDN connections.
+
+**Validation:** target MME library and unit-test executable compile, and
+all four unit suites pass on \`rdc-worker-02\` through Heimdall Worker 02.
+A two-MME live S10 packet exchange and actual UE/eNB mobility remain
+untested.
+
+**Not an operational handover:** the target-MME admission procedure still
+returns Service Not Supported, and positive response handling is gated.
+The target S1AP Handover Request/ACK, S11 inter-SGW session relocation,
+S5/S8 anchor switching, subsequent Forward Relocation Complete, source
+release, cancellation and reverse-handover are not implemented. Do not
+claim session continuity or end-to-end S10 MVP completion from these
+unit tests. The static peer allowlist is not transport authentication:
+a protected inter-PLMN S10 trust boundary remains mandatory.
+
 #### Mandatory target-MME procedure
 
 1. Authorize the source peer and verify the target PLMN/TAI before
