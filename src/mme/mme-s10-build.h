@@ -37,4 +37,14 @@ int mme_s10_preflight_forward_relocation(
         const ogs_eps_tai_t *expected_tai,
         uint32_t expected_enb_id);
 
+/* Step 4 of TS 23.401 5.5.1.2.2. The target SGW must stage local
+ * bearers without contacting the P-GW during preparation. This
+ * message must not be sent until that SGW path is implemented. */
+ogs_pkbuf_t *mme_s10_build_sgw_preparation_request(
+        const mme_s10_pdn_snapshot_t *pdn,
+        const uint8_t *imsi, size_t imsi_len,
+        const ogs_plmn_id_t *serving_plmn,
+        const ogs_ip_t *mme_ip, uint32_t mme_teid,
+        const ogs_gtp2_ue_timezone_t *timezone);
+
 #endif
