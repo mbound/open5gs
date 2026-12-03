@@ -22,6 +22,7 @@ typedef struct mme_s10_pdn_storage_s {
     ogs_gtp2_f_teid_t pgw_control;
     ogs_gtp2_f_teid_t pgw_user;
     ogs_gtp2_bearer_qos_t qos;
+    ogs_gtp2_ambr_t ambr;
     char qos_encoded[GTP2_BEARER_QOS_LEN];
 } mme_s10_pdn_storage_t;
 
@@ -30,6 +31,29 @@ typedef struct mme_s10_pdn_storage_s {
 int mme_s10_build_ipv4_pdn(const mme_sess_t *sess,
         ogs_gtp2_tlv_pdn_connection_t *pdn,
         mme_s10_pdn_storage_t *storage);
+/* Owned, decoded target-side snapshot: independent of the receive
+ * packet and suitable for provisional target MME/SGW preparation.
+ * Addresses are in network byte order; TEIDs and rates are host order.
+ * No session or bearer is allocated by the decoder. */
+typedef struct mme_s10_pdn_snapshot_s {
+    char apn[OGS_MAX_APN_LEN + 1];
+    uint32_t ipv4_address;
+    uint8_t ebi;
+    ogs_ip_t pgw_control_ip;
+    uint32_t pgw_control_teid;
+    ogs_ip_t pgw_user_ip;
+    uint32_t pgw_user_teid;
+    ogs_gtp2_bearer_qos_t qos;
+    bool ambr_present;
+    uint64_t ambr_uplink;
+    uint64_t ambr_downlink;
+} mme_s10_pdn_snapshot_t;
+
+/* On failure the output snapshot is unchanged. */
+int mme_s10_decode_ipv4_pdn(
+        const ogs_gtp2_tlv_pdn_connection_t *pdn,
+        mme_s10_pdn_snapshot_t *snapshot);
+
 int mme_s10_validate_ipv4_pdn(
         const ogs_gtp2_tlv_pdn_connection_t *pdn);
 
