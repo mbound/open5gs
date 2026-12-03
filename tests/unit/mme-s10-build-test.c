@@ -157,9 +157,100 @@ done:
     if (decoded) ogs_free(decoded);
 }
 
+
+static void s10_sgw_preparation_body_test(abts_case *tc, void *data)
+{
+    mme_s10_pdn_snapshot_t pdn = {0};
+    ogs_plmn_id_t plmn;
+    ogs_ip_t mme = {0};
+    ogs_gtp2_ue_timezone_t timezone = {0};
+    ogs_gtp2_message_t *decoded = NULL;
+    ogs_pkbuf_t *packet = NULL;
+    ogs_gtp2_create_session_request_t *r;
+    ogs_gtp2_tlv_bearer_context_t *b;
+    uint8_t imsi[] = {0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0x11};
+    uint32_t teid;
+    int rc;
+
+    strcpy(pdn.apn, "internet");
+    pdn.ipv4_address = htobe32(0x0a140a14);
+    pdn.ebi = 5;
+    pdn.pgw_control_ip.ipv4 = 1;
+    pdn.pgw_control_ip.addr = htobe32(0xc000020a);
+    pdn.pgw_control_teid = 0x34567;
+    pdn.pgw_user_ip.ipv4 = 1;
+    pdn.pgw_user_ip.addr = htobe32(0xc000020b);
+    pdn.pgw_user_teid = 0x11223344;
+    pdn.qos.qci = 9;
+    pdn.qos.priority_level = 8;
+    pdn.ambr_present = true;
+    pdn.ambr_uplink = 1000000;
+    pdn.ambr_downlink = 2000000;
+    ogs_plmn_id_build(&plmn, 999, 70, 2);
+    mme.ipv4 = 1;
+    mme.addr = htobe32(0xc633640a);
+
+    decoded = ogs_calloc(1, sizeof(*decoded));
+    ABTS_PTR_NOTNULL(tc, decoded);
+    if (!decoded)
+        return;
+    packet = mme_s10_build_sgw_preparation_request(&pdn, imsi,
+            sizeof(imsi), &plmn, &mme, 0x314159, &timezone);
+    ABTS_PTR_NOTNULL(tc, packet);
+    if (!packet)
+        goto done;
+    rc = ogs_tlv_parse_msg(&decoded->create_session_request,
+            &ogs_gtp2_tlv_desc_create_session_request,
+            packet, OGS_TLV_MODE_T1_L2_I1);
+    ABTS_INT_EQUAL(tc, OGS_OK, rc);
+    if (rc != OGS_OK)
+        goto done;
+
+    r = &decoded->create_session_request;
+    b = &r->bearer_contexts_to_be_created[0];
+    ABTS_INT_EQUAL(tc, 1, b->presence);
+    ABTS_INT_EQUAL(tc, 5, b->eps_bearer_id.u8);
+    ABTS_INT_EQUAL(tc, 0, b->s1_u_enodeb_f_teid.presence);
+    ABTS_INT_EQUAL(tc, 0, b->s5_s8_u_sgw_f_teid.presence);
+    ABTS_INT_EQUAL(tc, 1, b->s5_s8_u_pgw_f_teid.presence);
+    ABTS_INT_EQUAL(tc, 0, r->indication_flags.presence);
+    ABTS_INT_EQUAL(tc, 1, r->ue_time_zone.presence);
+    ABTS_INT_EQUAL(tc, 1, r->pdn_address_allocation.presence);
+    ABTS_INT_EQUAL(tc, OGS_PAA_IPV4_LEN, r->pdn_address_allocation.len);
+    if (r->pdn_address_allocation.presence &&
+            r->pdn_address_allocation.len == OGS_PAA_IPV4_LEN) {
+        ogs_paa_t paa = {0};
+        memcpy(&paa, r->pdn_address_allocation.data, OGS_PAA_IPV4_LEN);
+        ABTS_INT_EQUAL(tc, pdn.ipv4_address, paa.addr);
+    }
+    if (b->s5_s8_u_pgw_f_teid.presence) {
+        const ogs_gtp2_f_teid_t *f = b->s5_s8_u_pgw_f_teid.data;
+        ABTS_INT_EQUAL(tc, OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U,
+                f->interface_type);
+        memcpy(&teid, (const uint8_t *)f + 1, sizeof(teid));
+        ABTS_INT_EQUAL(tc, pdn.pgw_user_teid, be32toh(teid));
+    }
+    if (r->pgw_s5_s8_address_for_control_plane_or_pmip.presence) {
+        const ogs_gtp2_f_teid_t *f =
+            r->pgw_s5_s8_address_for_control_plane_or_pmip.data;
+        ABTS_INT_EQUAL(tc, OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C,
+                f->interface_type);
+        memcpy(&teid, (const uint8_t *)f + 1, sizeof(teid));
+        ABTS_INT_EQUAL(tc, pdn.pgw_control_teid, be32toh(teid));
+    }
+    ABTS_INT_EQUAL(tc, 1, r->aggregate_maximum_bit_rate.presence);
+    pdn.pgw_user_teid = 0;
+    ABTS_TRUE(tc, mme_s10_build_sgw_preparation_request(&pdn, imsi,
+                sizeof(imsi), &plmn, &mme, 0x314159, &timezone) == NULL);
+done:
+    if (packet) ogs_pkbuf_free(packet);
+    ogs_free(decoded);
+}
+
 abts_suite *test_mme_s10_build(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
     abts_run_test(suite, s10_forward_relocation_body_test, NULL);
+    abts_run_test(suite, s10_sgw_preparation_body_test, NULL);
     return suite;
 }
