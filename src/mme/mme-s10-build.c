@@ -295,3 +295,123 @@ int mme_s10_preflight_forward_relocation(
     ogs_free(ue);
     return ret;
 }
+
+/* Build a preparation-only S11 Create Session Request. The existing
+ * P-GW is identified by its transferred F-TEIDs, not selected again.
+ * No eNB endpoint exists yet; OI must not trigger the X2/TAU path
+ * switch. The target SGW requires a corresponding preparation path. */
+ogs_pkbuf_t *mme_s10_build_sgw_preparation_request(
+        const mme_s10_pdn_snapshot_t *pdn,
+        const uint8_t *imsi, size_t imsi_len,
+        const ogs_plmn_id_t *serving_plmn,
+        const ogs_ip_t *mme_ip, uint32_t mme_teid,
+        const ogs_gtp2_ue_timezone_t *timezone)
+{
+    ogs_gtp2_message_t *msg;
+    ogs_gtp2_create_session_request_t *req;
+    ogs_gtp2_tlv_bearer_context_t *bearer;
+    ogs_gtp2_f_teid_t mme = {0}, pgw_c = {0}, pgw_u = {0};
+    ogs_gtp2_bearer_qos_t qos;
+    ogs_nas_plmn_id_t plmn = {0};
+    ogs_gtp2_ambr_t ambr = {0};
+    ogs_paa_t paa = {0};
+    char apn[OGS_MAX_APN_LEN + 1];
+    char qos_buf[GTP2_BEARER_QOS_LEN];
+    int mme_len, pgw_c_len, pgw_u_len;
+    size_t apn_len;
+    ogs_pkbuf_t *packet = NULL;
+
+    if (!pdn || !imsi || !imsi_len || imsi_len > OGS_MAX_IMSI_LEN ||
+            !serving_plmn || !mme_ip || !mme_ip->ipv4 || !mme_ip->addr ||
+            !mme_teid || !timezone || !pdn->ipv4_address ||
+            !pdn->pgw_control_ip.ipv4 || !pdn->pgw_control_ip.addr ||
+            !pdn->pgw_user_ip.ipv4 || !pdn->pgw_user_ip.addr ||
+            !pdn->pgw_control_teid || !pdn->pgw_user_teid ||
+            pdn->ebi < 5 || pdn->ebi > 15 ||
+            pdn->ambr_uplink / 1000 > UINT32_MAX ||
+            pdn->ambr_downlink / 1000 > UINT32_MAX)
+        return NULL;
+    apn_len = strnlen(pdn->apn, sizeof(pdn->apn));
+    if (!apn_len || apn_len >= sizeof(pdn->apn))
+        return NULL;
+
+    msg = ogs_calloc(1, sizeof(*msg));
+    if (!msg)
+        return NULL;
+    msg->h.type = OGS_GTP2_CREATE_SESSION_REQUEST_TYPE;
+    req = &msg->create_session_request;
+    bearer = &req->bearer_contexts_to_be_created[0];
+
+    mme.interface_type = OGS_GTP2_F_TEID_S11_MME_GTP_C;
+    mme.teid = htobe32(mme_teid);
+    pgw_c.interface_type = OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C;
+    pgw_c.teid = htobe32(pdn->pgw_control_teid);
+    pgw_u.interface_type = OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U;
+    pgw_u.teid = htobe32(pdn->pgw_user_teid);
+
+    if (ogs_gtp2_ip_to_f_teid((ogs_ip_t *)mme_ip,
+                &mme, &mme_len) != OGS_OK ||
+            ogs_gtp2_ip_to_f_teid((ogs_ip_t *)&pdn->pgw_control_ip,
+                &pgw_c, &pgw_c_len) != OGS_OK ||
+            ogs_gtp2_ip_to_f_teid((ogs_ip_t *)&pdn->pgw_user_ip,
+                &pgw_u, &pgw_u_len) != OGS_OK)
+        goto done;
+
+    req->imsi.presence = 1;
+    req->imsi.data = (void *)imsi;
+    req->imsi.len = imsi_len;
+    req->rat_type.presence = 1;
+    req->rat_type.u8 = OGS_GTP2_RAT_TYPE_EUTRAN;
+    ogs_nas_from_plmn_id(&plmn, serving_plmn);
+    req->serving_network.presence = 1;
+    req->serving_network.data = &plmn;
+    req->serving_network.len = sizeof(plmn);
+    req->sender_f_teid_for_control_plane.presence = 1;
+    req->sender_f_teid_for_control_plane.data = &mme;
+    req->sender_f_teid_for_control_plane.len = mme_len;
+    req->pgw_s5_s8_address_for_control_plane_or_pmip.presence = 1;
+    req->pgw_s5_s8_address_for_control_plane_or_pmip.data = &pgw_c;
+    req->pgw_s5_s8_address_for_control_plane_or_pmip.len = pgw_c_len;
+    req->access_point_name.presence = 1;
+    req->access_point_name.data = apn;
+    req->access_point_name.len = ogs_fqdn_build(apn, pdn->apn, apn_len);
+    if (!req->access_point_name.len ||
+            req->access_point_name.len > sizeof(apn))
+        goto done;
+    req->pdn_type.presence = 1;
+    req->pdn_type.u8 = OGS_PDU_SESSION_TYPE_IPV4;
+    paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    paa.addr = pdn->ipv4_address;
+    req->pdn_address_allocation.presence = 1;
+    req->pdn_address_allocation.data = &paa;
+    req->pdn_address_allocation.len = OGS_PAA_IPV4_LEN;
+
+    if (pdn->ambr_present) {
+        ambr.uplink = htobe32(pdn->ambr_uplink / 1000);
+        ambr.downlink = htobe32(pdn->ambr_downlink / 1000);
+        req->aggregate_maximum_bit_rate.presence = 1;
+        req->aggregate_maximum_bit_rate.data = &ambr;
+        req->aggregate_maximum_bit_rate.len = sizeof(ambr);
+    }
+    req->ue_time_zone.presence = 1;
+    req->ue_time_zone.data = (void *)timezone;
+    req->ue_time_zone.len = sizeof(*timezone);
+
+    bearer->presence = 1;
+    bearer->eps_bearer_id.presence = 1;
+    bearer->eps_bearer_id.u8 = pdn->ebi;
+    /* TS 29.274 Table 7.2.1-2: PGW endpoint is instance 3,
+     * unlike the legacy local X2/TAU implementation (instance 2). */
+    bearer->s5_s8_u_pgw_f_teid.presence = 1;
+    bearer->s5_s8_u_pgw_f_teid.data = &pgw_u;
+    bearer->s5_s8_u_pgw_f_teid.len = pgw_u_len;
+    qos = pdn->qos;
+    bearer->bearer_level_qos.presence = 1;
+    ogs_gtp2_build_bearer_qos(&bearer->bearer_level_qos,
+            &qos, qos_buf, sizeof(qos_buf));
+
+    packet = ogs_gtp2_build_msg(msg);
+done:
+    ogs_free(msg);
+    return packet;
+}
