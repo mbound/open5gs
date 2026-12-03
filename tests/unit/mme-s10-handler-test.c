@@ -85,7 +85,7 @@ static void s10_loopback_test(abts_case *tc, void *data)
     ogs_gtp_xact_delete_all(&peer);
     ABTS_TRUE(tc, ogs_list_empty(&peer.remote_list));
 
-    /* Forward Relocation unsupported: response must use SENDER F-TEID,
+    /* Malformed Forward Relocation: response must use SENDER F-TEID,
      * rather than the incoming GTP-C header's local TEID. */
     memset(&m, 0, sizeof(m));
     m.h.type = OGS_GTP2_FORWARD_RELOCATION_REQUEST_TYPE;
@@ -107,7 +107,7 @@ static void s10_loopback_test(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, m.h.sqn, hdr->sqn);
         ABTS_INT_EQUAL(tc, OGS_GTP2_CAUSE_TYPE,
                 buffer[OGS_GTPV2C_HEADER_LEN]);
-        ABTS_INT_EQUAL(tc, OGS_GTP2_CAUSE_SERVICE_NOT_SUPPORTED,
+        ABTS_INT_EQUAL(tc, OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT,
                 buffer[OGS_GTPV2C_HEADER_LEN + 4]);
     }
     /* A final response is cached for T3-HOLDING duplicate replay. */
