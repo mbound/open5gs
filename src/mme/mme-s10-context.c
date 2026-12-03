@@ -274,6 +274,11 @@ int mme_s10_build_ipv4_pdn(const mme_sess_t *sess,
     if (!apn_len || apn_len >= sizeof(storage->apn))
         return OGS_ERROR;
 
+    /* AMBR is transferred in kbps, never silently wrap the wire field. */
+    if (session->ambr.uplink / 1000 > UINT32_MAX ||
+            session->ambr.downlink / 1000 > UINT32_MAX)
+        return OGS_ERROR;
+
     memset(storage, 0, sizeof(*storage));
     memset(pdn, 0, sizeof(*pdn));
 
@@ -290,6 +295,13 @@ int mme_s10_build_ipv4_pdn(const mme_sess_t *sess,
     pdn->ipv4_address.presence = 1;
     pdn->ipv4_address.data = (void *)&sess->paa.addr;
     pdn->ipv4_address.len = sizeof(sess->paa.addr);
+    pdn->pdn_type.presence = 1;
+    pdn->pdn_type.u8 = OGS_PDU_SESSION_TYPE_IPV4;
+    storage->ambr.uplink = htobe32(session->ambr.uplink / 1000);
+    storage->ambr.downlink = htobe32(session->ambr.downlink / 1000);
+    pdn->aggregate_maximum_bit_rate.presence = 1;
+    pdn->aggregate_maximum_bit_rate.data = &storage->ambr;
+    pdn->aggregate_maximum_bit_rate.len = sizeof(storage->ambr);
     pdn->linked_eps_bearer_id.presence = 1;
     pdn->linked_eps_bearer_id.u8 = bearer->ebi;
 
@@ -333,48 +345,127 @@ int mme_s10_build_ipv4_pdn(const mme_sess_t *sess,
     return OGS_OK;
 }
 
-/* Target admission guard: the target must not silently create a new
- * P-GW or assign a new IP address if the old PAA/anchor is incomplete.
- * Final PLMN/APN authorization and SGW relocation remain separate.
- */
-int mme_s10_validate_ipv4_pdn(
-        const ogs_gtp2_tlv_pdn_connection_t *pdn)
+/* Decode an F-TEID without dereferencing beyond the received IE.
+ * Preserve both addresses when advertised; the MVP requires IPv4. */
+static int decode_pgw_fteid(const ogs_gtp2_tlv_f_teid_t *ie,
+        uint8_t interface_type, ogs_ip_t *ip, uint32_t *teid)
 {
+    ogs_gtp2_f_teid_t f = {0};
+
+    if (!ie->presence || !ie->data ||
+            (ie->len != OGS_GTP2_F_TEID_IPV4_LEN &&
+             ie->len != OGS_GTP2_F_TEID_IPV4V6_LEN) ||
+            ie->len > sizeof(f))
+        return OGS_ERROR;
+    memcpy(&f, ie->data, ie->len);
+    if (!f.ipv4 || f.interface_type != interface_type ||
+            ie->len != (f.ipv6 ? OGS_GTP2_F_TEID_IPV4V6_LEN :
+                OGS_GTP2_F_TEID_IPV4_LEN))
+        return OGS_ERROR;
+    *teid = be32toh(f.teid);
+    if (!*teid || ogs_gtp2_f_teid_to_ip(&f, ip) != OGS_OK ||
+            !ip->ipv4 || !ip->addr)
+        return OGS_ERROR;
+    return OGS_OK;
+}
+
+/* APN uses length-prefixed DNS labels, without a trailing root label.
+ * Reject embedded NUL, dots inside labels and truncated labels before
+ * passing a bounded, NUL-terminated name to the target MME. */
+static int decode_pdn_apn(const ogs_gtp2_tlv_apn_t *ie,
+        char apn[OGS_MAX_APN_LEN + 1])
+{
+    const uint8_t *p;
+    size_t off = 0, used = 0, n, i;
+    if (!ie->presence || !ie->data || !ie->len ||
+            ie->len > OGS_MAX_APN_LEN)
+        return OGS_ERROR;
+    p = ie->data;
+    while (off < ie->len) {
+        n = p[off++];
+        if (!n || n > 63 || n > ie->len - off ||
+                used + n + (used != 0) > OGS_MAX_APN_LEN)
+            return OGS_ERROR;
+        if (used)
+            apn[used++] = '.';
+        for (i = 0; i < n; i++) {
+            uint8_t c = p[off++];
+            if (!c || c == '.')
+                return OGS_ERROR;
+            apn[used++] = c;
+        }
+    }
+    apn[used] = '\0';
+    return OGS_OK;
+}
+
+int mme_s10_decode_ipv4_pdn(
+        const ogs_gtp2_tlv_pdn_connection_t *pdn,
+        mme_s10_pdn_snapshot_t *snapshot)
+{
+    mme_s10_pdn_snapshot_t decoded = {0};
     const ogs_gtp2_tlv_bearer_context_t *bearer;
-    const ogs_gtp2_tlv_f_teid_t *pgw_cp, *pgw_up;
-    uint8_t ebi;
+    ogs_gtp2_tlv_bearer_qos_t qos_ie;
+    ogs_gtp2_ambr_t ambr;
     int i;
 
-    if (!pdn || !pdn->presence || !pdn->apn.presence ||
-            !pdn->apn.len || !pdn->apn.data ||
+    if (!pdn || !snapshot || !pdn->presence ||
+            decode_pdn_apn(&pdn->apn, decoded.apn) != OGS_OK ||
             !pdn->ipv4_address.presence ||
-            pdn->ipv4_address.len != 4 || !pdn->ipv4_address.data ||
+            pdn->ipv4_address.len != sizeof(decoded.ipv4_address) ||
+            !pdn->ipv4_address.data || pdn->ipv6_address.presence ||
+            (pdn->pdn_type.presence &&
+             pdn->pdn_type.u8 != OGS_PDU_SESSION_TYPE_IPV4) ||
             !pdn->linked_eps_bearer_id.presence)
         return OGS_ERROR;
-    ebi = pdn->linked_eps_bearer_id.u8;
-    if (ebi < MIN_EPS_BEARER_ID || ebi > MAX_EPS_BEARER_ID)
+    memcpy(&decoded.ipv4_address, pdn->ipv4_address.data,
+            sizeof(decoded.ipv4_address));
+    decoded.ebi = pdn->linked_eps_bearer_id.u8;
+    if (!decoded.ipv4_address || decoded.ebi < MIN_EPS_BEARER_ID ||
+            decoded.ebi > MAX_EPS_BEARER_ID)
+        return OGS_ERROR;
+    if (decode_pgw_fteid(
+                &pdn->pgw_s5_s8_ip_address_for_control_plane_or_pmip,
+                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C,
+                &decoded.pgw_control_ip, &decoded.pgw_control_teid) != OGS_OK)
         return OGS_ERROR;
 
-    pgw_cp = &pdn->pgw_s5_s8_ip_address_for_control_plane_or_pmip;
-    if (!pgw_cp->presence || !pgw_cp->data ||
-            pgw_cp->len < OGS_GTP2_F_TEID_IPV4_LEN ||
-            (((ogs_gtp2_f_teid_t *)pgw_cp->data)->interface_type !=
-                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C))
-        return OGS_ERROR;
     bearer = &pdn->bearer_contexts[0];
     if (!bearer->presence || !bearer->eps_bearer_id.presence ||
-            bearer->eps_bearer_id.u8 != ebi ||
-            !bearer->bearer_level_qos.presence)
+            bearer->eps_bearer_id.u8 != decoded.ebi ||
+            !bearer->bearer_level_qos.presence ||
+            !bearer->bearer_level_qos.data ||
+            bearer->bearer_level_qos.len != GTP2_BEARER_QOS_LEN)
         return OGS_ERROR;
-
-    pgw_up = &bearer->s5_s8_u_pgw_f_teid;
-    if (!pgw_up->presence || !pgw_up->data ||
-            pgw_up->len < OGS_GTP2_F_TEID_IPV4_LEN ||
-            (((ogs_gtp2_f_teid_t *)pgw_up->data)->interface_type !=
-                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U))
+    qos_ie = bearer->bearer_level_qos;
+    if (ogs_gtp2_parse_bearer_qos(&decoded.qos, &qos_ie) !=
+            GTP2_BEARER_QOS_LEN)
+        return OGS_ERROR;
+    if (decode_pgw_fteid(&bearer->s5_s8_u_pgw_f_teid,
+                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U,
+                &decoded.pgw_user_ip, &decoded.pgw_user_teid) != OGS_OK)
         return OGS_ERROR;
     for (i = 1; i < OGS_BEARER_PER_UE; i++)
         if (pdn->bearer_contexts[i].presence)
-            return OGS_ERROR; /* no silent loss of dedicated bearers */
+            return OGS_ERROR;
+
+    if (pdn->aggregate_maximum_bit_rate.presence) {
+        if (!pdn->aggregate_maximum_bit_rate.data ||
+                pdn->aggregate_maximum_bit_rate.len != sizeof(ambr))
+            return OGS_ERROR;
+        memcpy(&ambr, pdn->aggregate_maximum_bit_rate.data, sizeof(ambr));
+        decoded.ambr_present = true;
+        decoded.ambr_uplink = (uint64_t)be32toh(ambr.uplink) * 1000;
+        decoded.ambr_downlink = (uint64_t)be32toh(ambr.downlink) * 1000;
+    }
+    *snapshot = decoded;
     return OGS_OK;
+}
+
+/* Admission guard: no allocations or changes to active UE state. */
+int mme_s10_validate_ipv4_pdn(
+        const ogs_gtp2_tlv_pdn_connection_t *pdn)
+{
+    mme_s10_pdn_snapshot_t snapshot;
+    return mme_s10_decode_ipv4_pdn(pdn, &snapshot);
 }
