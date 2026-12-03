@@ -52,7 +52,7 @@ static int build_macro_target(uint8_t *out, const ogs_eps_tai_t *tai,
     return OGS_OK;
 }
 
-static int parse_macro_target(const ogs_tlv_octet_t *ie,
+int mme_s10_parse_macro_target(const ogs_tlv_octet_t *ie,
         ogs_eps_tai_t *tai, uint32_t *enb_id)
 {
     ogs_nas_plmn_id_t nas_plmn;
@@ -231,7 +231,7 @@ int mme_s10_preflight_forward_relocation(
         !req->imsi.data || req->imsi.len == 0 ||
         req->imsi.len > OGS_MAX_IMSI_LEN ||
         expected_enb_id > 0xfffffU ||
-        parse_macro_target(&req->target_identification,
+        mme_s10_parse_macro_target(&req->target_identification,
             &target_tai, &target_enb) != OGS_OK ||
         !same_plmn(&target_tai.plmn_id, &expected_tai->plmn_id) ||
         target_tai.tac != expected_tai->tac ||
