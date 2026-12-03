@@ -24,6 +24,11 @@ ogs_pkbuf_t *mme_s10_build_forward_relocation_request(
         const uint8_t *source_to_target, size_t container_len,
         const S1AP_Cause_t *s1ap_cause);
 
+/* Decode target identification before resolving it against local S1
+ * associations. Output is valid only on OGS_OK. */
+int mme_s10_parse_macro_target(const ogs_tlv_octet_t *ie,
+        ogs_eps_tai_t *tai, uint32_t *enb_id);
+
 /* Admission preflight only: fail closed on missing or wrong PLMN/TAI,
  * unsupported security or PDN context. Does NOT allocate a UE.
  */
