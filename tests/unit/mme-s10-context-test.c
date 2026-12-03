@@ -112,6 +112,7 @@ static void s10_ipv4_pdn_context_test(abts_case *tc, void *data)
     ogs_gtp2_message_t *tx, *rx;
     ogs_pkbuf_t *pkbuf = NULL;
     uint32_t pgw_teid;
+    mme_s10_pdn_snapshot_t snapshot = {0}, previous;
     int rc;
 
     sess = ogs_calloc(1, sizeof(*sess));
@@ -133,6 +134,8 @@ static void s10_ipv4_pdn_context_test(abts_case *tc, void *data)
     session->name = "internet";
     session->qos.index = 9;
     session->qos.arp.priority_level = 8;
+    session->ambr.uplink = 15000000;
+    session->ambr.downlink = 50000000;
     sess->paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
     sess->paa.addr = htobe32(0x0a141e28);
     sess->pgw_s5c_ip.ipv4 = 1;
@@ -175,6 +178,50 @@ static void s10_ipv4_pdn_context_test(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, 5, got->bearer_contexts[0].eps_bearer_id.u8);
         memcpy(&pgw_teid, (uint8_t *)pgw->data + 1, sizeof(pgw_teid));
         ABTS_INT_EQUAL(tc, sess->pgw_s5c_teid, be32toh(pgw_teid));
+        ABTS_INT_EQUAL(tc, OGS_OK,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        ABTS_INT_EQUAL(tc, 0, strcmp("internet", snapshot.apn));
+        ABTS_INT_EQUAL(tc, sess->paa.addr, snapshot.ipv4_address);
+        ABTS_INT_EQUAL(tc, 5, snapshot.ebi);
+        ABTS_INT_EQUAL(tc, sess->pgw_s5c_teid, snapshot.pgw_control_teid);
+        ABTS_INT_EQUAL(tc, sess->pgw_s5c_ip.addr, snapshot.pgw_control_ip.addr);
+        ABTS_INT_EQUAL(tc, bearer->pgw_s5u_teid, snapshot.pgw_user_teid);
+        ABTS_INT_EQUAL(tc, bearer->pgw_s5u_ip.addr, snapshot.pgw_user_ip.addr);
+        ABTS_INT_EQUAL(tc, 9, snapshot.qos.qci);
+        ABTS_TRUE(tc, snapshot.ambr_present);
+        ABTS_TRUE(tc, snapshot.ambr_uplink == 15000000);
+        ABTS_TRUE(tc, snapshot.ambr_downlink == 50000000);
+
+        /* Corrupt decoded IEs, preserving snapshot on every failure. */
+        memcpy(&previous, &snapshot, sizeof(previous));
+        pgw->len--;
+        ABTS_INT_EQUAL(tc, OGS_ERROR,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        pgw->len++;
+        got->bearer_contexts[0].bearer_level_qos.len--;
+        ABTS_INT_EQUAL(tc, OGS_ERROR,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        got->bearer_contexts[0].bearer_level_qos.len++;
+        got->ipv6_address.presence = 1;
+        ABTS_INT_EQUAL(tc, OGS_ERROR,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        got->ipv6_address.presence = 0;
+        got->aggregate_maximum_bit_rate.len--;
+        ABTS_INT_EQUAL(tc, OGS_ERROR,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        got->aggregate_maximum_bit_rate.len++;
+        got->apn.len--;
+        ABTS_INT_EQUAL(tc, OGS_ERROR,
+                mme_s10_decode_ipv4_pdn(got, &snapshot));
+        got->apn.len++;
+        ABTS_INT_EQUAL(tc, 0, memcmp(&previous, &snapshot, sizeof(snapshot)));
+
+        /* Snapshot must survive release of the receive packet. */
+        ogs_pkbuf_free(pkbuf);
+        pkbuf = NULL;
+        ABTS_INT_EQUAL(tc, 0, strcmp("internet", snapshot.apn));
+        ABTS_INT_EQUAL(tc, 0x11223344, snapshot.pgw_control_teid);
+        ABTS_INT_EQUAL(tc, 0x55667788, snapshot.pgw_user_teid);
     }
 
     /* The MVP must reject a second dedicated EPS bearer rather than
