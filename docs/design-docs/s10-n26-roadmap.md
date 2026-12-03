@@ -1,6 +1,6 @@
 # EPC S10, EN-DC (NSA Option 3), and N26 implementation plan
 
-Status: S10 message codecs, static MME peer transport, PLMN/TAI route lookup, basic GTPv2-C transaction correlation and negative responses implemented and tested; **UE mobility, session transfer and S1 handover state machines remain unimplemented**.
+Status (3 December 2026): Source MME sends Forward Relocation Requests; receiver performs admission preflight, with an owned IPv4 PDN snapshot and a preparation-only S11 CSR builder. **Positive target admission, SGW staging/activation and end-to-end S10 handover remain incomplete.** New December changes are committed but not build-validated.
 Baseline: [upstream integration RC1](https://github.com/mbound/open5gs/tree/integration/upstream-2026-11-05-rc1), commit `b5c8abdd05a9a2f487b8c61e72cbf67425375fd6`.
 Development branch: `feature/s10-gtpv2-control-plane`.
 
@@ -258,6 +258,57 @@ claim session continuity or end-to-end S10 MVP completion from these
 unit tests. The static peer allowlist is not transport authentication:
 a protected inter-PLMN S10 trust boundary remains mandatory.
 
+#### Progress checkpoint — 3 December 2026 (offline development)
+
+Recovered branch at `a114a7aa933d59319c916fdd1f9866a806398033`.
+All changes committed directly to GitHub; no unique state held on a
+worker.
+
+- Owned target-side PDN snapshot: original PAA, APN, EBI, bearer QoS,
+  P-GW control/user-plane F-TEIDs and APN-AMBR; explicit PDN-type/AMBR
+  encoding and defensive decoding of malformed/unsupported IEs.
+- Source S1 selection verifies global eNB PLMN and selected TAI, not
+  merely the numeric eNB ID, before taking the intra-MME path.
+- Live receiver preflights target served TAI, established S1 association,
+  target identity and transferred security/session context before
+  rejecting unsupported positive relocation. No target UE allocated.
+- Preparation-only S11 Create Session Request body builder uses the
+  retained P-GW F-TEIDs, original PAA, target serving network and
+  explicit UE time zone; no eNB endpoint or Operation Indication.
+  It is deliberately not connected to live transmission yet.
+- Added regression cases for malformed context, snapshot lifetime,
+  original PAA/anchor/EBI and S11 CSR wire fields.
+
+**Code-level finding:** `src/sgwc/sxa-handler.c` currently uses
+Operation Indication to trigger immediate S5 Modify Bearer during
+X2/TAU relocation. Without it, the ordinary CSR path sends S5 Create
+Session. Neither is the S1 preparation procedure. TS 23.401
+§5.5.1.2.2 step 4 reserves target SGW resources without switching the
+P-GW path; steps 15–17 switch the path after Handover Notify.
+TS 29.274 Table 7.2.1-2 assigns S11 P-GW S5/S8-U F-TEID instance 3
+(`s5_s8_u_pgw_f_teid`); the existing local X2/TAU implementation
+uses instance 2. Keep legacy compatibility isolated from the new
+standards-based path. Do not send the new CSR to an unmodified SGW-C.
+
+**Next dependency:** implement preparation-only SGW-C session/PFCP
+establishment, explicit staged state, activation upon target S11
+Modify Bearer (including S5/S8 Modify Bearer and response
+correlation), and scoped deletion on cancel or source retirement.
+Then connect target MME provisional context/EBI import, S1AP
+Handover Request/ACK, source command and completion/cancel handlers.
+The positive response remains gated until this sequence is connected.
+
+**Validation:** December code and tests have not been compiled or run.
+Worker offline; local execution environment cannot resolve GitHub to
+obtain checkout/dependencies. No push workflow was observed for the
+routing checkpoint. The November passing results do not validate
+these changes. No successful inter-PLMN LTE handover is claimed.
+Review and run Meson/Ninja/unit tests before enabling the live path.
+
+References:
+- https://itecspec.com/3gpp/23.401/s/5.5.1.2.2
+- https://itecspec.com/3gpp/29.274/s/7.2.1
+
 #### Mandatory target-MME procedure
 
 1. Authorize the source peer and verify the target PLMN/TAI before
@@ -279,10 +330,12 @@ a protected inter-PLMN S10 trust boundary remains mandatory.
    E-RAB forwarding endpoints from Handover Request Acknowledge;
    send S10 Forward Relocation Response with admitted EBI(s), target
    transparent container, target S10 F-TEID and outcome/cause.
-5. Only on **S1AP Handover Notify** perform the required S11 Modify
-   Bearer/path switch with the target S-GW; only then complete S10
-   Forward Relocation Complete Notification/Acknowledge and release
-   source control/user-plane resources in the correct order.
+5. Only on **S1AP Handover Notify** start the completion sequence.
+   TS 23.401 §5.5.1.2.2 steps 14–17 specifies Forward Relocation
+   Complete Notification/Acknowledge, followed by S11/S5/S8 Modify
+   Bearer and the P-GW downlink path switch. Source resources remain
+   subject to the specified holding timer and scoped SGW-only deletion;
+   source cleanup must never delete the retained P-GW PDN.
 6. On target eNB rejection, SGW/PGW failure, cancellation, duplicate
    transaction or timer expiry, unwind the provisional target context
    without disrupting the source session. Ensure repeated notification
@@ -292,12 +345,12 @@ a protected inter-PLMN S10 trust boundary remains mandatory.
 
 | Module | Required change | Status |
 | --- | --- | --- |
-| `src/mme/mme-s10-handler.[ch]` | Replace rejection-only flow with source/target Forward Relocation, Complete and Cancel handlers | Not implemented |
-| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | Not created |
+| `src/mme/mme-s10-handler.[ch]` | Replace rejection-only flow with source/target Forward Relocation, Complete and Cancel handlers | Preflight and negative responses implemented; positive handlers pending |
+| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | FR and S11 preparation body builders; positive response/complete/cancel pending |
 | `src/mme/mme-context.[ch]` | Add bounded per-UE S10 relocation context and TEID ownership/lookup | Not implemented |
-| `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Not implemented |
+| `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Remote dispatch and PLMN/TAI collision guard implemented; outcomes pending |
 | `src/mme/s1ap-build.c` | Adapt Handover Request/Command builders for a target MME UE context and imported eNB information | Not implemented |
-| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Not implemented |
+| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Preparation CSR builder in mme-s10-build; live transaction and activation pending |
 | `src/sgwc`, `src/smf`, `src/sgwu`, `src/upf` | Support required inter-SGW relocation and home-routed P-GW continuity | Not validated / likely code work |
 | `tests/handover` and `tests/transfer` | Two-MME/eNB integration tests with two PLMNs and a home P-GW | Not created |
 
@@ -347,14 +400,13 @@ compile or GTP codec test is insufficient.
 
 **Inter-PLMN LTE/S10 handover is part of M1-B, not deferred here.** M4 covers additional N26-specific inter-PLMN interworking, advanced EPC roaming cases (multiple PDNs/dedicated bearers, local breakout, alternative P-GW anchors), dynamic peer discovery and broader operator interoperability. Do not conflate EPC home-routed roaming with the existing 5GC V-SMF/H-SMF architecture.
 
-## Execution blocker — 17 November 2026
+## Historical execution blocker — 17 November 2026
 
 `rdc-worker-02`, the designated Open5GS implementation/test worker, was
 offline when M1-B execution was resumed (last seen ~49 hours earlier).
 Accordingly no new M1-B C implementation, compilation, lab test or MVP
-completion is asserted in this checkpoint. The GitHub branch remains at
-`b167847ee0acb1236ecd7cda14a06b6845303f40` until build-validated
-changes can be produced. Do not treat planning/architecture review as an
+completion is asserted in this checkpoint. At that historical checkpoint the GitHub branch was at
+`b167847ee0acb1236ecd7cda14a06b6845303f40`; subsequent checkpoints above supersede it. Do not treat planning/architecture review as an
 implemented handover.
 
 ## Compatibility and promotion
