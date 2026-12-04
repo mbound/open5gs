@@ -840,6 +840,7 @@ int mme_context_parse_config(void)
                                                 ogs_gtp_self()->gtpc_port;
                                         ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
                                         int num_of_tai = 0, j;
+                                        bool prepare_only = false;
 
                                         memset(tai, 0, sizeof(tai));
                                         if (ogs_yaml_iter_type(&peer_array) ==
@@ -910,6 +911,11 @@ int mme_context_parse_config(void)
                                                     }
                                                     port = parsed;
                                                 }
+                                            } else if (!strcmp(key, "prepare_only")) {
+                                                const char *v = ogs_yaml_iter_value(&peer_iter);
+                                                if (!v || (strcmp(v, "true") && strcmp(v, "false")))
+                                                    return OGS_ERROR;
+                                                prepare_only = !strcmp(v, "true");
                                             } else if (!strcmp(key, "tai")) {
                                                 ogs_yaml_iter_t tai_array, tai_iter;
                                                 ogs_yaml_iter_recurse(&peer_iter, &tai_array);
@@ -1000,6 +1006,7 @@ int mme_context_parse_config(void)
                                             peer = mme_s10_peer_add(addr);
                                             ogs_assert(peer);
                                             peer->num_of_tai = num_of_tai;
+                                            peer->prepare_only = prepare_only;
                                             memcpy(peer->tai, tai, sizeof(tai));
                                         }
                                     } while (ogs_yaml_iter_type(&peer_array) ==
