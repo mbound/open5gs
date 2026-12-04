@@ -27,6 +27,25 @@
 
 #include "ipfw/ipfw2.h"
 
+static void relocation_fail(smf_sess_t *sess, uint8_t cause, bool uncertain)
+{
+    ogs_gtp_xact_t *gtp = ogs_gtp_xact_find_by_id(
+            sess->sgw_relocation.gtp_xact_id);
+    if (gtp && gtp->gnode == sess->sgw_relocation.peer &&
+            gtp->xid == sess->sgw_relocation.gtp_xid &&
+            gtp->org == OGS_GTP_REMOTE_ORIGINATOR &&
+            gtp->seq[0].type == OGS_GTP2_MODIFY_BEARER_REQUEST_TYPE &&
+            gtp->step == 1)
+        ogs_gtp2_send_error_message(gtp, sess->sgw_relocation.cp_teid,
+                OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE, cause);
+    sess->sgw_relocation.pfcp_xact_id = OGS_INVALID_POOL_ID;
+    sess->sgw_relocation.gtp_xact_id = OGS_INVALID_POOL_ID;
+    sess->sgw_relocation.state = uncertain ?
+        SMF_SGW_RELOCATION_UNCERTAIN : SMF_SGW_RELOCATION_NONE;
+    if (uncertain)
+        ogs_error("PGW inter-SGW switch uncertain; preserving PDN");
+}
+
 static void pfcp_sess_timeout(ogs_pfcp_xact_t *xact, void *data)
 {
     smf_sess_t *sess = NULL;
@@ -51,6 +70,11 @@ static void pfcp_sess_timeout(ogs_pfcp_xact_t *xact, void *data)
         ogs_error("No PFCP session establishment response");
         break;
     case OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE:
+        if (sess->sgw_relocation.state == SMF_SGW_RELOCATION_PENDING &&
+                sess->sgw_relocation.pfcp_xact_id == xact->id) {
+            relocation_fail(sess, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING, true);
+            break;
+        }
         ogs_error("No PFCP session modification response");
         break;
     case OGS_PFCP_SESSION_DELETION_REQUEST_TYPE:
@@ -597,6 +621,183 @@ uint8_t smf_s5c_handle_delete_session_request(
     return OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
 }
 
+
+static bool relocation_endpoint(const ogs_gtp2_tlv_f_teid_t *ie,
+        uint8_t interface_type, ogs_ip_t *ip, uint32_t *teid)
+{
+    ogs_gtp2_f_teid_t f = {0};
+    if (!ie->presence || !ie->data ||
+            (ie->len != OGS_GTP2_F_TEID_IPV4_LEN &&
+             ie->len != OGS_GTP2_F_TEID_IPV4V6_LEN))
+        return false;
+    memcpy(&f, ie->data, ie->len);
+    if (f.interface_type != interface_type || !f.ipv4 || !f.teid ||
+            ie->len != (f.ipv6 ? OGS_GTP2_F_TEID_IPV4V6_LEN :
+                OGS_GTP2_F_TEID_IPV4_LEN) ||
+            ogs_gtp2_f_teid_to_ip(&f, ip) != OGS_OK || !ip->addr)
+        return false;
+    *teid = be32toh(f.teid);
+    return true;
+}
+
+/* Build the PFCP request with a temporary FAR projection. The projection
+ * is synchronous and restored before returning to the event loop. The
+ * authoritative SGW CP/UP endpoints and FAR change only on PFCP success. */
+static ogs_pkbuf_t *build_relocation_far(uint8_t type, smf_sess_t *sess,
+        ogs_pfcp_xact_t *xact)
+{
+    smf_bearer_t *bearer =
+        smf_bearer_find_by_id(sess->sgw_relocation.bearer_id);
+    ogs_pfcp_far_t *far;
+    ogs_pfcp_apply_action_t old_action;
+    ogs_pfcp_outer_header_creation_t old_outer;
+    int old_len;
+    ogs_pkbuf_t *packet;
+    if (!bearer || bearer->sess_id != sess->id || !bearer->dl_far)
+        return NULL;
+    far = bearer->dl_far;
+    old_action = far->apply_action;
+    old_outer = far->outer_header_creation;
+    old_len = far->outer_header_creation_len;
+    far->apply_action = OGS_PFCP_APPLY_ACTION_FORW;
+    far->outer_header_creation = sess->sgw_relocation.outer_header;
+    far->outer_header_creation_len = sess->sgw_relocation.outer_header_len;
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+    ogs_list_add(&sess->qos_flow_to_modify_list, &bearer->to_modify_node);
+    packet = smf_n4_build_qos_flow_to_modify_list(type, sess, xact);
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+    far->apply_action = old_action;
+    far->outer_header_creation = old_outer;
+    far->outer_header_creation_len = old_len;
+    return packet;
+}
+
+static void begin_sgw_relocation(smf_sess_t *sess, ogs_gtp_xact_t *gtp,
+        ogs_pkbuf_t *gtpbuf, ogs_gtp2_modify_bearer_request_t *req,
+        ogs_gtp2_sender_f_teid_t *sender)
+{
+    ogs_gtp2_tlv_bearer_context_t *bc = &req->bearer_contexts_to_be_modified[0];
+    smf_bearer_t *bearer = smf_default_bearer_in_sess(sess);
+    ogs_ip_t cp = {0}, up = {0}, peer = {0};
+    uint32_t cp_teid = 0, up_teid = 0;
+    ogs_pfcp_outer_header_creation_t outer = {0};
+    int outer_len = 0, i;
+    ogs_pfcp_xact_t *pfcp;
+    uint8_t failure = OGS_GTP2_CAUSE_MANDATORY_IE_INCORRECT;
+    uint32_t reply_teid = sender->teid_presence ? sender->teid : 0;
+
+    if (sess->sgw_relocation.state != SMF_SGW_RELOCATION_NONE) {
+        failure = OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED;
+        goto reject;
+    }
+    if (!sess->pfcp_node || !sess->upf_n4_seid ||
+            !bearer || !bearer->dl_far || ogs_list_count(&sess->bearer_list) != 1 ||
+            !req->serving_network.presence || !req->serving_network.data ||
+            req->serving_network.len != OGS_PLMN_ID_LEN ||
+            !req->rat_type.presence || req->rat_type.u8 != OGS_GTP2_RAT_TYPE_EUTRAN ||
+            req->bearer_contexts_to_be_removed.presence ||
+            !bc->presence || !bc->eps_bearer_id.presence ||
+            bc->eps_bearer_id.u8 != bearer->ebi ||
+            !relocation_endpoint(&req->sender_f_teid_for_control_plane,
+                OGS_GTP2_F_TEID_S5_S8_SGW_GTP_C, &cp, &cp_teid) ||
+            !relocation_endpoint(&bc->s4_u_sgsn_f_teid,
+                OGS_GTP2_F_TEID_S5_S8_SGW_GTP_U, &up, &up_teid) ||
+            ogs_sockaddr_to_ip(&gtp->gnode->addr, NULL, &peer) != OGS_OK ||
+            !peer.ipv4 || peer.addr != cp.addr ||
+            ogs_pfcp_ip_to_outer_header_creation(&up, &outer, &outer_len) != OGS_OK)
+        goto reject;
+    for (i = 1; i < OGS_BEARER_PER_UE; i++)
+        if (req->bearer_contexts_to_be_modified[i].presence)
+            goto reject;
+    outer.teid = up_teid;
+
+    pfcp = ogs_pfcp_xact_local_create(sess->pfcp_node, pfcp_sess_timeout,
+            OGS_UINT_TO_POINTER(sess->id));
+    if (!pfcp) {
+        failure = OGS_GTP2_CAUSE_SYSTEM_FAILURE;
+        goto reject;
+    }
+    pfcp->epc = true;
+    pfcp->assoc_xact_id = gtp->id;
+    pfcp->modify_flags = OGS_PFCP_MODIFY_SESSION |
+        OGS_PFCP_MODIFY_DL_ONLY | OGS_PFCP_MODIFY_ACTIVATE;
+    if (sess->pfcp_node->up_function_features.empu)
+        pfcp->modify_flags |= OGS_PFCP_MODIFY_END_MARKER;
+    pfcp->local_seid = sess->smf_n4_seid;
+    pfcp->gtpbuf = ogs_pkbuf_copy(gtpbuf);
+    if (!pfcp->gtpbuf) {
+        ogs_pfcp_xact_delete(pfcp);
+        failure = OGS_GTP2_CAUSE_SYSTEM_FAILURE;
+        goto reject;
+    }
+    sess->sgw_relocation.state = SMF_SGW_RELOCATION_PENDING;
+    sess->sgw_relocation.pfcp_xact_id = pfcp->id;
+    sess->sgw_relocation.gtp_xact_id = gtp->id;
+    sess->sgw_relocation.gtp_xid = gtp->xid;
+    sess->sgw_relocation.bearer_id = bearer->id;
+    sess->sgw_relocation.peer = gtp->gnode;
+    sess->sgw_relocation.cp_teid = cp_teid;
+    sess->sgw_relocation.cp_ip = cp;
+    sess->sgw_relocation.up_teid = up_teid;
+    sess->sgw_relocation.up_ip = up;
+    sess->sgw_relocation.outer_header = outer;
+    sess->sgw_relocation.outer_header_len = outer_len;
+    ogs_nas_to_plmn_id(&sess->sgw_relocation.serving_plmn,
+            req->serving_network.data);
+    if (smf_pfcp_send_modify_list(sess, build_relocation_far, pfcp, 0) != OGS_OK)
+        relocation_fail(sess, OGS_GTP2_CAUSE_SYSTEM_FAILURE, true);
+    return;
+reject:
+    ogs_gtp2_send_error_message(gtp, reply_teid,
+            OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE, failure);
+}
+
+bool smf_s5c_relocation_pfcp_response(smf_sess_t *sess,
+        ogs_pfcp_xact_t *xact, ogs_gtp2_message_t *message,
+        ogs_pfcp_session_modification_response_t *rsp)
+{
+    smf_bearer_t *bearer;
+    ogs_gtp_xact_t *gtp;
+    bool accepted;
+    if (!sess || sess->sgw_relocation.state != SMF_SGW_RELOCATION_PENDING ||
+            sess->sgw_relocation.pfcp_xact_id != xact->id)
+        return false;
+    accepted = rsp->cause.presence &&
+        rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED &&
+        xact->node == sess->pfcp_node &&
+        xact->assoc_xact_id == sess->sgw_relocation.gtp_xact_id;
+    bearer = smf_bearer_find_by_id(sess->sgw_relocation.bearer_id);
+    ogs_pfcp_xact_commit(xact);
+    if (!accepted || !bearer || bearer->sess_id != sess->id || !bearer->dl_far) {
+        /* Even a negative PFCP answer may represent a partial rule update.
+         * Do not assume that the source path is intact. */
+        relocation_fail(sess, OGS_GTP2_CAUSE_SYSTEM_FAILURE, true);
+        return true;
+    }
+    sess->sgw_s5c_teid = sess->sgw_relocation.cp_teid;
+    sess->sgw_s5c_ip = sess->sgw_relocation.cp_ip;
+    OGS_SETUP_GTP_NODE(sess, sess->sgw_relocation.peer);
+    sess->serving_plmn_id = sess->sgw_relocation.serving_plmn;
+    bearer->sgw_s5u_teid = sess->sgw_relocation.up_teid;
+    bearer->sgw_s5u_ip = sess->sgw_relocation.up_ip;
+    bearer->dl_far->apply_action = OGS_PFCP_APPLY_ACTION_FORW;
+    bearer->dl_far->outer_header_creation = sess->sgw_relocation.outer_header;
+    bearer->dl_far->outer_header_creation_len = sess->sgw_relocation.outer_header_len;
+    gtp = ogs_gtp_xact_find_by_id(sess->sgw_relocation.gtp_xact_id);
+    sess->sgw_relocation.state = SMF_SGW_RELOCATION_NONE;
+    sess->sgw_relocation.pfcp_xact_id = OGS_INVALID_POOL_ID;
+    sess->sgw_relocation.gtp_xact_id = OGS_INVALID_POOL_ID;
+    if (gtp && message && gtp->gnode == sess->gnode &&
+            gtp->xid == sess->sgw_relocation.gtp_xid &&
+            gtp->seq[0].type == OGS_GTP2_MODIFY_BEARER_REQUEST_TYPE &&
+            gtp->step == 1) {
+        if (smf_gtp2_send_modify_bearer_response(sess, gtp,
+                    &message->modify_bearer_request, true) != OGS_OK)
+            ogs_warn("PGW committed SGW switch but response transmission failed");
+    }
+    return true;
+}
+
 void smf_s5c_handle_modify_bearer_request(
         smf_sess_t *sess, ogs_gtp_xact_t *gtp_xact,
         ogs_pkbuf_t *gtpbuf, ogs_gtp2_modify_bearer_request_t *req,
@@ -638,6 +839,22 @@ void smf_s5c_handle_modify_bearer_request(
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
+
+    /* A change of GTP-C peer in native E-UTRAN is a distinct inter-SGW
+     * operation, not a normal Modify Bearer on the current leg. */
+    if (sess->sgw_relocation.state != SMF_SGW_RELOCATION_NONE) {
+        ogs_gtp2_send_error_message(gtp_xact,
+                sender_f_teid->teid_presence ? sender_f_teid->teid :
+                    (sess->gnode == gtp_xact->gnode ? sess->sgw_s5c_teid : 0),
+                OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+                OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
+        return;
+    }
+    if (sess->gtp_rat_type == OGS_GTP2_RAT_TYPE_EUTRAN &&
+            sess->gnode != gtp_xact->gnode) {
+        begin_sgw_relocation(sess, gtp_xact, gtpbuf, req, sender_f_teid);
+        return;
+    }
 
     /* Control Plane(DL) : SGW-S5C */
     if (req->sender_f_teid_for_control_plane.presence == 1) {
