@@ -681,7 +681,8 @@ static void common_register_state(ogs_fsm_t *s, mme_event_t *e,
                 if (!mme_ue->s10_location_update_inflight) {
                     mme_ue_new_guti(mme_ue);
                     mme_ue->s10_location_update_inflight = true;
-                    mme_s6a_send_ulr(enb_ue, mme_ue, 0);
+                    mme_s6a_send_ulr(enb_ue, mme_ue,
+                            mme_ue->s10_location_update_flags);
                 }
                 break;
             }
