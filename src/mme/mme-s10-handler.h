@@ -25,6 +25,10 @@ void mme_s10_target_rollback_response(ogs_gtp_xact_t *xact,
         ogs_gtp2_message_t *message);
 void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause);
 bool mme_s10_target_s1_timeout(enb_ue_t *ran);
+void mme_s10_target_activation_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message);
+bool mme_s10_target_notify(enb_ue_t *ran, uint32_t enb_ue_id,
+        const S1AP_TAI_t *tai, const S1AP_EUTRAN_CGI_t *cgi);
 bool mme_s10_target_ran_ack(enb_ue_t *ran, uint32_t enb_ue_id,
         const struct S1AP_E_RABAdmittedList *admitted,
         const S1AP_Target_ToSource_TransparentContainer_t *container);
