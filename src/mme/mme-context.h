@@ -511,10 +511,12 @@ struct mme_ue_s {
         enum {
             MME_S10_TARGET_NONE = 0,
             MME_S10_TARGET_SGW_PENDING,
+            MME_S10_TARGET_SGW_ABORT_PENDING,
             MME_S10_TARGET_RAN_PENDING,
             MME_S10_TARGET_CANCEL_PENDING,
             MME_S10_TARGET_UNCERTAIN,
             MME_S10_TARGET_ADMITTED,
+            MME_S10_TARGET_ROLLED_BACK,
         } state;
         ogs_gtp_node_t *peer;
         uint32_t remote_teid;
