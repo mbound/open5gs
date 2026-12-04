@@ -262,7 +262,8 @@ void sgwc_s11_handle_create_session_request(
     /* Add Session */
     sess = sgwc_sess_find_by_ebi(sgwc_ue,
             req->bearer_contexts_to_be_created[0].eps_bearer_id.u8);
-    if (sess && s1_preparation) {
+    if (sess && (s1_preparation ||
+            sess->s1_relocation != SGWC_S1_RELOCATION_NONE)) {
         sess = NULL; /* Never remove the colliding session. */
         cause_value = OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND;
         goto cleanup;
