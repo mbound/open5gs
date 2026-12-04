@@ -503,6 +503,26 @@ int smf_context_parse_config(void)
                         } else
                             ogs_warn("unknown key `%s`", ctf_key);
                     }
+                } else if (!strcmp(smf_key, "s10_sgw_peers")) {
+                    ogs_yaml_iter_t peers;
+                    ogs_yaml_iter_recurse(&smf_iter, &peers);
+                    if (ogs_yaml_iter_type(&peers) != YAML_SEQUENCE_NODE)
+                        return OGS_ERROR;
+                    while (ogs_yaml_iter_next(&peers)) {
+                        const char *v = ogs_yaml_iter_value(&peers);
+                        struct in_addr addr;
+                        int i;
+                        if (!v || inet_pton(AF_INET, v, &addr) != 1 ||
+                                !addr.s_addr ||
+                                self.num_s10_sgw_peers >= SMF_MAX_S10_SGW_PEERS)
+                            return OGS_ERROR;
+                        for (i = 0; i < self.num_s10_sgw_peers; i++)
+                            if (self.s10_sgw_peers[i] == addr.s_addr)
+                                return OGS_ERROR;
+                        self.s10_sgw_peers[self.num_s10_sgw_peers++] = addr.s_addr;
+                    }
+                    if (self.num_s10_sgw_peers < 2)
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "gtpc")) {
                     /* handle config in gtp library */
                 } else if (!strcmp(smf_key, "gtpu")) {
