@@ -557,12 +557,37 @@ smf:
   network boundary and appropriate authenticated transport; an IP
   allowlist is not cryptographic peer authentication.
 
-Quality gate: no promotion into `inter-plmn-hr-ho-5g-lte` before the
-full S10 compile/unit gate and positive/negative two-EPC test pass.
+Quality gate: no acceptance of `inter-plmn-hr-ho-5g-lte` as a validated release before the
+full S10 compile/unit gate and positive/negative two-EPC test pass. The branch may be
+created as an explicitly unvalidated integration candidate to carry out these tests.
 Explicitly exercise target-SGW CSR rejection, malformed accepted CSR,
 cancel before/after FR response, lost Complete Ack, missing PFCP reply,
 stale SGW deletion, TAU before/after activation, rapid A-B-A, and ordinary
 attach/X2/TAU regressions. No successful live S10 run is claimed.
+
+#### 4 December — integration candidate and RAN mobility policy
+
+- Explicit per-peer `equivalent_plmn: true` requires
+  `experimental_handover: true`, not preparation-only mode. The shared
+  NAS/S1AP helper advertises only authorized IMSI/APN-specific peer
+  PLMNs, omits the serving PLMN and deduplicates entries across TAIs.
+  Attach Accept, TAU Accept, Initial Context Setup, Handover Request
+  and Downlink NAS Transport include the relevant optional IEs when
+  the equivalent list is nonempty. This is a restricted static policy,
+  not full roaming/access restriction or forbidden-TA implementation.
+  Authorized non-equivalent peers are not implicitly declared equivalent.
+- Full CI at `d68a783` compiled and executed both platforms. Linux
+  registration teardown aborted, with subsequent port collisions;
+  macOS failed inter-PLMN N2 test startup due to missing NRF hostnames.
+  CI now provisions the repository host mapping and macOS loopback
+  aliases, isolates test process groups, and retains per-platform logs.
+  A nonzero test result remains a failure. The registration shutdown
+  defect itself is not claimed fixed.
+- Lean CI now includes AMF/NRF/SEPP as well as EPC targets and runs on
+  the common branch. See [integration deployment runbook](inter-plmn-hr-ho-lab.md).
+- New EPLMN implementation and CI environment changes still need
+  compile/unit and runtime evidence. Neither live LTE S10 nor new
+  inter-PLMN N2 validation is asserted.
 
 #### Tests required before MVP is declared finished
 
@@ -617,7 +642,7 @@ implemented handover.
 
 ## Compatibility and promotion
 
-- The existing `inter-plmn-hr-n2-ho` branch is the validated 5G SA/N2/N14 baseline. After S10 acceptance, create `inter-plmn-hr-ho-5g-lte` from that baseline and integrate `feature/s10-gtpv2-control-plane`. Run combined EPC/5GC regressions before making the new branch canonical for LTE, 5G SA, NSA and N26 development. `main` is not the integration target.
+- The existing `inter-plmn-hr-n2-ho` branch is the historical lab-tested 5G SA/N2/N14 baseline. At the 4 December integration checkpoint, GitHub comparison showed that baseline (`1963d1126f65cf3908e0e6dc7b5d39a6ac0489a7`) is already an ancestor of the S10 branch, with zero commits behind it. The canonical integration candidate `inter-plmn-hr-ho-5g-lte` can therefore be created directly from the S10 tip, preserving both histories without a redundant merge. Retain the old branches for comparison and rollback. Combined EPC/5GC regressions and physical two-EPC S10 acceptance remain mandatory. `main` is not the integration target.
 - Use targeted feature branches and keep 5GC, EPC and mixed-mode regression suites in CI.
 - **5GC regression gate:** On 5 November the worker ran the two 5GC
   mobility tests; both aborted before handover due to unresolved
