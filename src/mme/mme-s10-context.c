@@ -526,7 +526,7 @@ mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
             !pdn->pgw_user_ip.ipv4 || !pdn->pgw_user_ip.addr ||
             !pdn->pgw_user_teid || pdn->ebi < MIN_EPS_BEARER_ID ||
             pdn->ebi > MAX_EPS_BEARER_ID || !pdn->qos.qci ||
-            !pdn->qos.priority_level || pdn->qos.priority_level > 15 ||
+            !pdn->qos.priority_level ||
             pdn->qos.ul_gbr || pdn->qos.dl_gbr ||
             pdn->qos.ul_mbr || pdn->qos.dl_mbr)
         return NULL;
