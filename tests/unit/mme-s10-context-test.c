@@ -73,6 +73,23 @@ static void s10_eps_security_context_test(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, source->ambr.uplink, target->ambr.uplink);
     ABTS_INT_EQUAL(tc, source->ambr.downlink, target->ambr.downlink);
 
+    /* DRXI=1 adds exactly two octets following KASME. */
+    memcpy(tampered, encoded, 41);
+    tampered[0] |= 8;
+    tampered[41] = 0x12;
+    tampered[42] = 0x34;
+    memcpy(tampered + 43, encoded + 41, written - 41);
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_mm_context_decode(target, tampered, written + 2));
+    ABTS_INT_EQUAL(tc, source->nhcc, target->nhcc);
+    ABTS_INT_EQUAL(tc, 0, memcmp(source->nh, target->nh, sizeof(source->nh)));
+
+    /* A newly derived next hop must advance NCC and wrap modulo eight. */
+    source->nhcc = 7;
+    ABTS_INT_EQUAL(tc, OGS_OK, mme_s10_advance_next_hop(source));
+    ABTS_INT_EQUAL(tc, 0, source->nhcc);
+    ABTS_TRUE(tc, memcmp(source->nh, target->nh, sizeof(source->nh)) != 0);
+
     /* No partial writes are permitted when input is malformed. */
     ABTS_INT_EQUAL(tc, OGS_ERROR,
             mme_s10_mm_context_decode(target, encoded, written - 1));
