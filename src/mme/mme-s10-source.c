@@ -18,6 +18,11 @@ static void source_timeout(ogs_gtp_xact_t *xact, void *data)
     if (!source || source->s10_xact_id != xact->id)
         return; /* removed or superseded source UE */
     source->s10_xact_id = OGS_INVALID_POOL_ID;
+    if (source->s10_cancel_requested) {
+        source->s10_cancel_requested = false;
+        s1ap_send_handover_cancel_ack(source);
+        return;
+    }
     /* Fail closed on S10 timeout, retaining source S1 and PDN state. */
     rv = s1ap_send_handover_preparation_failure(source,
             S1AP_Cause_PR_radioNetwork,
@@ -99,6 +104,7 @@ int mme_s10_start_forward_relocation(
         return OGS_ERROR; /* transaction engine owns/releases packet */
     xact->local_teid = ue->id;
     xact->enb_ue_id = source_ue->id;
+    source_ue->s10_cancel_requested = false;
     source_ue->s10_xact_id = xact->id;
 
     rv = ogs_gtp_xact_commit(xact);
@@ -171,6 +177,21 @@ void mme_s10_handle_forward_relocation_response(
     rv = ogs_gtp_xact_commit(xact);
     if (rv != OGS_OK)
         ogs_warn("S10 response transaction commit failed");
+
+    if (source->s10_cancel_requested) {
+        source->s10_cancel_requested = false;
+        if (rv == OGS_OK && can_command) {
+            /* Target has allocated its TEID. Send Relocation Cancel
+             * instead of Handover Command; the UE stays at source. */
+            ue->s10_source.peer = gnode;
+            ue->s10_source.remote_teid = admission.remote_teid;
+            ue->s10_source.state = MME_S10_SOURCE_COMMAND_SENT;
+            mme_s10_source_cancel(source);
+        } else {
+            s1ap_send_handover_cancel_ack(source);
+        }
+        return;
+    }
 
     if (rv == OGS_OK && can_command) {
         sgw_ue_t *sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
@@ -332,7 +353,13 @@ bool mme_s10_source_cancel(enb_ue_t *ran)
     ogs_gtp_xact_t *xact;
     ogs_pkbuf_t *packet;
     sgw_ue_t *sgw;
-    if (!ue || ue->s10_source.state == MME_S10_SOURCE_NONE)
+    if (!ue)
+        return false;
+    if (ran->s10_xact_id != OGS_INVALID_POOL_ID) {
+        ran->s10_cancel_requested = true;
+        return true;
+    }
+    if (ue->s10_source.state == MME_S10_SOURCE_NONE)
         return false;
     if (ue->s10_source.state != MME_S10_SOURCE_COMMAND_SENT)
         return true;
