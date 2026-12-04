@@ -2164,6 +2164,10 @@ void s1ap_handle_ue_context_release_request(
 
     {
         mme_ue_t *target = mme_ue_find_by_id(enb_ue->mme_ue_id);
+        if (target && target->s10_source.state != MME_S10_SOURCE_NONE) {
+            ogs_info("S10 owns source release; preserving source SGW context");
+            return;
+        }
         if (target && target->s10.state != MME_S10_TARGET_NONE) {
             mme_s10_target_abort(target, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
             return;
@@ -2302,6 +2306,23 @@ void s1ap_handle_ue_context_release_action(enb_ue_t *enb_ue)
             enb_ue->enb_ue_s1ap_id, enb_ue->mme_ue_s1ap_id);
 
     mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
+    if (mme_ue && mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+        enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+        enb_ue_remove(enb_ue);
+        if (!SESSION_CONTEXT_IS_AVAILABLE(mme_ue) &&
+                mme_ue->s10_source.state == MME_S10_SOURCE_DELETE_PENDING)
+            mme_ue_remove(mme_ue);
+        return;
+    }
+    if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
+        enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+        enb_ue_remove(enb_ue);
+        if (mme_ue->s10.state == MME_S10_TARGET_ROLLED_BACK)
+            mme_ue_remove(mme_ue);
+        else
+            mme_s10_target_abort(mme_ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+        return;
+    }
     if (mme_ue) {
         ogs_info("    IMSI[%s]", mme_ue->imsi_bcd);
 
@@ -5011,6 +5032,14 @@ void s1ap_handle_s1_reset(
             enb_ue->part_of_s1_reset_requested = true;
 
             mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
+            if (mme_ue && mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+                enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+                enb_ue_remove(enb_ue);
+                if (!SESSION_CONTEXT_IS_AVAILABLE(mme_ue) &&
+                        mme_ue->s10_source.state == MME_S10_SOURCE_DELETE_PENDING)
+                    mme_ue_remove(mme_ue);
+                continue;
+            }
             if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
                 enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
                 enb_ue_remove(enb_ue);
