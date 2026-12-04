@@ -522,6 +522,48 @@ known, late-message handling, independent wire conformance, EPLMN/HRL,
 full HSS-driven roaming authorization and two-EPC integration. The
 positive path remains explicitly experimental.
 
+#### 4 December — cross-layer review checkpoint
+
+The prior lean build (47275933375) failed on a constant-address
+assertion in ASN.1 transparent-container copying. Both source and
+target now use OCTET_STRING_fromBuf with checked allocation results.
+A new code build is required before acceptance.
+
+- An eNB cancellation received while the source Forward Relocation
+  transaction is pending suppresses Handover Command. If a valid
+  positive response supplies the target TEID, issue Relocation Cancel;
+  otherwise acknowledge the eNB cancellation without commanding the UE
+  to move. A target preparation timeout is still needed for a lost
+  response or unreachable peer.
+- Target Cancel Response is deferred until scoped target SGW deletion
+  succeeds; timeout or failure produces a negative result. S1 release
+  is then requested. Confirmation of the subsequent RAN release and
+  cancellation after radio execution remain acceptance-test items.
+- The home P-GW requires explicit opt-in for the restricted atomic
+  cross-SGW switch. Configure **both** SGW-C IPv4 addresses on the
+  retained home P-GW:
+
+```yaml
+smf:
+  s10_sgw_peers:
+    - 10.10.10.2
+    - 10.10.20.2
+```
+
+  These are example addresses, not defaults. If enabled, both the
+  current and proposed SGW peers must be authorized. Without this list,
+  ordinary EPC Modify Bearer behavior is retained (the experimental
+  S10 atomicity guarantee does not apply). Protect GTP-C using the lab
+  network boundary and appropriate authenticated transport; an IP
+  allowlist is not cryptographic peer authentication.
+
+Quality gate: no promotion into `inter-plmn-hr-ho-5g-lte` before the
+full S10 compile/unit gate and positive/negative two-EPC test pass.
+Explicitly exercise target-SGW CSR rejection, malformed accepted CSR,
+cancel before/after FR response, lost Complete Ack, missing PFCP reply,
+stale SGW deletion, TAU before/after activation, rapid A-B-A, and ordinary
+attach/X2/TAU regressions. No successful live S10 run is claimed.
+
 #### Tests required before MVP is declared finished
 
 - Positive: A→B handover, B→A reverse handover, same PAA/IP and P-GW
