@@ -22,6 +22,7 @@ libsgwc_sources = files('''
     gtp-path.h
     s11-build.h
     s11-handler.h
+    s1-relocation.h
     s5c-handler.h 
     sxa-build.h
     sxa-handler.h
