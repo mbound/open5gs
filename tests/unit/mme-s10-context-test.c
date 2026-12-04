@@ -287,11 +287,29 @@ static void s10_imsi_validation_test(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 0, strcmp("999701000000001", digits));
 }
 
+static void s10_peer_authorization_test(abts_case *tc, void *data)
+{
+    mme_s10_peer_t peer = {0};
+    ABTS_TRUE(tc, !mme_s10_peer_authorizes(&peer, "001010000000001", "internet"));
+    peer.num_authorized_imsi = 2;
+    ogs_cpystrn(peer.authorized_imsi[0], "001010000000001",
+            sizeof(peer.authorized_imsi[0]));
+    ogs_cpystrn(peer.authorized_imsi[1], "001020000000002",
+            sizeof(peer.authorized_imsi[1]));
+    ogs_cpystrn(peer.authorized_apn, "internet", sizeof(peer.authorized_apn));
+    ABTS_TRUE(tc, mme_s10_peer_authorizes(&peer, "001010000000001", "internet"));
+    ABTS_TRUE(tc, mme_s10_peer_authorizes(&peer, "001020000000002", "INTERNET"));
+    ABTS_TRUE(tc, !mme_s10_peer_authorizes(&peer, "001010000000003", "internet"));
+    ABTS_TRUE(tc, !mme_s10_peer_authorizes(&peer, "001010000000001", "ims"));
+    ABTS_TRUE(tc, !mme_s10_peer_authorizes(&peer, "00101000000000", "internet"));
+}
+
 abts_suite *test_mme_s10_context(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
     abts_run_test(suite, s10_eps_security_context_test, NULL);
     abts_run_test(suite, s10_ipv4_pdn_context_test, NULL);
     abts_run_test(suite, s10_imsi_validation_test, NULL);
+    abts_run_test(suite, s10_peer_authorization_test, NULL);
     return suite;
 }
