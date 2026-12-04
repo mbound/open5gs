@@ -362,6 +362,7 @@ struct enb_ue_s {
     ogs_pool_id_t source_ue_id;
     ogs_pool_id_t target_ue_id;
     ogs_pool_id_t s10_xact_id; /* Pending source relocation; invalid if idle */
+    bool s10_cancel_requested; /* eNB cancelled before target TEID known */
 
     /* Use mme_ue->tai, mme_ue->e_cgi.
      * Do not access enb_ue->saved.tai enb_ue->saved.e_cgi.
@@ -532,6 +533,8 @@ struct mme_ue_s {
         ogs_pool_id_t s11_xact_id;
         uint32_t fr_xid;
         ogs_pool_id_t complete_xact_id;
+        ogs_pool_id_t cancel_xact_id;
+        uint32_t cancel_xid;
         bool experimental_handover;
         bool radio_executed; /* after Notify, never roll back blindly */
         S1AP_Cause_PR cause_group;
