@@ -278,6 +278,16 @@ void mme_s6a_handle_clr(mme_ue_t *mme_ue, ogs_diam_s6a_message_t *s6a_message)
         return;
     }
 
+    /* A confirmed S10 relocation retires only the source SGW leg.
+     * A CLR for the old MME must not cascade a Delete Session to P-GW. */
+    if (mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+        if (clr_message->cancellation_type == OGS_DIAM_S6A_CT_MME_UPDATE_PROCEDURE ||
+                clr_message->cancellation_type == OGS_DIAM_S6A_CT_SGSN_UPDATE_PROCEDURE) {
+            ogs_info("S10 source CLR: retaining scoped retirement semantics");
+            return;
+        }
+    }
+
     /*
      * This causes issues in this scenario:
      * 1. UE attaches
