@@ -15,20 +15,19 @@ static bool same_plmn(const ogs_plmn_id_t *a, const ogs_plmn_id_t *b)
 static bool is_usable_fteid(const ogs_gtp2_tlv_f_teid_t *ie,
         uint8_t interface_type)
 {
-    const ogs_gtp2_f_teid_t *f;
-    uint32_t teid;
+    ogs_gtp2_f_teid_t f = {0};
+    ogs_ip_t ip = {0};
 
     if (!ie || !ie->presence || !ie->data ||
-            ie->len < OGS_GTP2_F_TEID_IPV4_LEN)
+            (ie->len != OGS_GTP2_F_TEID_IPV4_LEN &&
+             ie->len != OGS_GTP2_F_TEID_IPV4V6_LEN) ||
+            ie->len > sizeof(f))
         return false;
-
-    f = (const ogs_gtp2_f_teid_t *)ie->data;
-    if (f->interface_type != interface_type || !f->ipv4)
-        return false;
-
-    /* Use memcpy to avoid any assumptions about packed alignment. */
-    memcpy(&teid, (const uint8_t *)ie->data + 1, sizeof(teid));
-    return teid != 0;
+    memcpy(&f, ie->data, ie->len);
+    return f.interface_type == interface_type && f.ipv4 && f.teid &&
+        ie->len == (f.ipv6 ? OGS_GTP2_F_TEID_IPV4V6_LEN :
+            OGS_GTP2_F_TEID_IPV4_LEN) &&
+        ogs_gtp2_f_teid_to_ip(&f, &ip) == OGS_OK && ip.addr;
 }
 
 /* 3GPP TS 29.274 §8.51.3: 1 byte target type, 3 PLMN,
@@ -124,7 +123,7 @@ ogs_pkbuf_t *mme_s10_build_forward_relocation_request(
     uint8_t target_id[MME_S10_TARGET_ID_MACRO_LEN];
     uint8_t fcause[2];
     uint8_t transparent[MME_S10_TRANSPARENT_MAX_LEN + 1];
-    ogs_nas_plmn_id_t selected_plmn = {0};
+    ogs_nas_plmn_id_t selected_plmn = {0}, serving_plmn = {0};
     ogs_pkbuf_t *pkbuf = NULL;
     size_t security_len = 0;
     int sender_len = 0, sgw_len = 0;
@@ -190,6 +189,12 @@ ogs_pkbuf_t *mme_s10_build_forward_relocation_request(
     req->selected_plmn_id.presence = 1;
     req->selected_plmn_id.data = &selected_plmn;
     req->selected_plmn_id.len = sizeof(selected_plmn);
+
+    /* Current and target PLMN are distinct in an inter-PLMN HO. */
+    ogs_nas_from_plmn_id(&serving_plmn, &source->tai.plmn_id);
+    req->serving_network.presence = 1;
+    req->serving_network.data = &serving_plmn;
+    req->serving_network.len = sizeof(serving_plmn);
 
     if (build_s1ap_f_cause(fcause, s1ap_cause) != OGS_OK)
         goto done;
@@ -414,4 +419,184 @@ ogs_pkbuf_t *mme_s10_build_sgw_preparation_request(
 done:
     ogs_free(msg);
     return packet;
+}
+
+
+static bool accepted(const ogs_gtp2_tlv_cause_t *ie)
+{
+    return ie && ie->presence && ie->data && ie->len >= 2 &&
+        ((const uint8_t *)ie->data)[0] == OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+}
+
+static int decode_endpoint(const ogs_gtp2_tlv_f_teid_t *ie,
+        uint8_t interface_type, ogs_ip_t *ip, uint32_t *teid)
+{
+    ogs_gtp2_f_teid_t f = {0};
+    if (!is_usable_fteid(ie, interface_type))
+        return OGS_ERROR;
+    memcpy(&f, ie->data, ie->len);
+    *teid = be32toh(f.teid);
+    return ogs_gtp2_f_teid_to_ip(&f, ip);
+}
+
+static bool same_ip(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    return a->ipv4 == b->ipv4 && a->ipv6 == b->ipv6 &&
+        a->addr == b->addr &&
+        (!a->ipv6 || !memcmp(a->addr6, b->addr6, OGS_IPV6_LEN));
+}
+
+/* TS 29.274 7.2.2: optional PAA/PGW fields must not replace the
+ * transferred anchor during preparation. */
+int mme_s10_decode_sgw_preparation_response(
+        const ogs_gtp2_create_session_response_t *rsp,
+        const mme_s10_pdn_snapshot_t *pdn,
+        mme_s10_sgw_preparation_t *prepared)
+{
+    mme_s10_sgw_preparation_t out = {0};
+    const ogs_gtp2_tlv_bearer_context_t *b;
+    ogs_ip_t ip = {0};
+    uint32_t teid = 0;
+    ogs_paa_t paa = {0};
+    int i;
+
+    if (!rsp || !pdn || !prepared || !accepted(&rsp->cause) ||
+            rsp->bearer_contexts_marked_for_removal.presence)
+        return OGS_ERROR;
+    b = &rsp->bearer_contexts_created[0];
+    if (!b->presence || !b->eps_bearer_id.presence ||
+            b->eps_bearer_id.u8 != pdn->ebi || !accepted(&b->cause) ||
+            decode_endpoint(&rsp->sender_f_teid_for_control_plane,
+                OGS_GTP2_F_TEID_S11_S4_SGW_GTP_C,
+                &out.s11_ip, &out.s11_teid) != OGS_OK ||
+            decode_endpoint(&b->s1_u_enodeb_f_teid,
+                OGS_GTP2_F_TEID_S1_U_SGW_GTP_U,
+                &out.s1u_ip, &out.s1u_teid) != OGS_OK)
+        return OGS_ERROR;
+    for (i = 1; i < OGS_BEARER_PER_UE; i++)
+        if (rsp->bearer_contexts_created[i].presence)
+            return OGS_ERROR;
+    if (rsp->pdn_address_allocation.presence) {
+        if (!rsp->pdn_address_allocation.data ||
+                rsp->pdn_address_allocation.len != OGS_PAA_IPV4_LEN)
+            return OGS_ERROR;
+        memcpy(&paa, rsp->pdn_address_allocation.data, OGS_PAA_IPV4_LEN);
+        if (paa.session_type != OGS_PDU_SESSION_TYPE_IPV4 ||
+                paa.addr != pdn->ipv4_address)
+            return OGS_ERROR;
+    }
+    if (rsp->pgw_s5_s8_s2a_s2b_f_teid_for_pmip_based_interface_or_for_gtp_based_control_plane_interface.presence &&
+            (decode_endpoint(&rsp->pgw_s5_s8_s2a_s2b_f_teid_for_pmip_based_interface_or_for_gtp_based_control_plane_interface,
+                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C, &ip, &teid) != OGS_OK ||
+             teid != pdn->pgw_control_teid ||
+             !same_ip(&ip, &pdn->pgw_control_ip)))
+        return OGS_ERROR;
+    /* CSR response instance 2 is PGW S5/S8-U (Table 7.2.2-2). */
+    if (b->s5_s8_u_sgw_f_teid.presence &&
+            (decode_endpoint(&b->s5_s8_u_sgw_f_teid,
+                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U, &ip, &teid) != OGS_OK ||
+             teid != pdn->pgw_user_teid ||
+             !same_ip(&ip, &pdn->pgw_user_ip)))
+        return OGS_ERROR;
+    if (b->bearer_level_qos.presence ||
+            rsp->aggregate_maximum_bit_rate.presence)
+        return OGS_ERROR;
+    *prepared = out;
+    return OGS_OK;
+}
+
+ogs_pkbuf_t *mme_s10_build_forward_relocation_response(
+        const ogs_ip_t *local_ip, uint32_t local_teid, uint8_t ebi,
+        const uint8_t *container, size_t container_len)
+{
+    ogs_gtp2_message_t *msg;
+    ogs_gtp2_forward_relocation_response_t *rsp;
+    ogs_gtp2_cause_t cause = {0};
+    ogs_gtp2_indication_t indication = {0};
+    ogs_gtp2_f_teid_t f = {0};
+    uint8_t transparent[MME_S10_TRANSPARENT_MAX_LEN + 1];
+    int len;
+    ogs_pkbuf_t *packet;
+
+    if (!local_ip || !local_ip->ipv4 || !local_ip->addr || !local_teid ||
+            ebi < MIN_EPS_BEARER_ID || ebi > MAX_EPS_BEARER_ID ||
+            !container || !container_len ||
+            container_len > MME_S10_TRANSPARENT_MAX_LEN)
+        return NULL;
+    f.interface_type = OGS_GTP2_F_TEID_S10_MME_GTP_C;
+    f.teid = htobe32(local_teid);
+    if (ogs_gtp2_ip_to_f_teid((ogs_ip_t *)local_ip, &f, &len) != OGS_OK)
+        return NULL;
+    msg = ogs_calloc(1, sizeof(*msg));
+    if (!msg)
+        return NULL;
+    msg->h.type = OGS_GTP2_FORWARD_RELOCATION_RESPONSE_TYPE;
+    rsp = &msg->forward_relocation_response;
+    cause.value = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+    rsp->cause.presence = 1;
+    rsp->cause.data = &cause;
+    rsp->cause.len = sizeof(cause);
+    rsp->sender_s_f_teid_for_control_plane.presence = 1;
+    rsp->sender_s_f_teid_for_control_plane.data = &f;
+    rsp->sender_s_f_teid_for_control_plane.len = len;
+    indication.sgw_change_indication = 1;
+    rsp->indication_flags.presence = 1;
+    rsp->indication_flags.data = &indication;
+    rsp->indication_flags.len = sizeof(indication);
+    rsp->list_of_set_up_bearers[0].presence = 1;
+    rsp->list_of_set_up_bearers[0].eps_bearer_id.presence = 1;
+    rsp->list_of_set_up_bearers[0].eps_bearer_id.u8 = ebi;
+    transparent[0] = S10_F_CONTAINER_EUTRAN;
+    memcpy(transparent + 1, container, container_len);
+    rsp->e_utran_transparent_container.presence = 1;
+    rsp->e_utran_transparent_container.data = transparent;
+    rsp->e_utran_transparent_container.len = container_len + 1;
+    packet = ogs_gtp2_build_msg(msg);
+    ogs_free(msg);
+    return packet;
+}
+
+int mme_s10_decode_forward_relocation_response(
+        const ogs_gtp2_forward_relocation_response_t *rsp, uint8_t ebi,
+        mme_s10_admission_t *admission)
+{
+    mme_s10_admission_t out = {0};
+    ogs_gtp2_indication_t indication = {0};
+    const ogs_gtp2_tlv_bearer_context_t *b;
+    const uint8_t *container;
+    int i;
+    if (!rsp || !admission || !accepted(&rsp->cause) ||
+            !rsp->indication_flags.presence || !rsp->indication_flags.data ||
+            !rsp->indication_flags.len ||
+            rsp->indication_flags.len > sizeof(indication) ||
+            decode_endpoint(&rsp->sender_s_f_teid_for_control_plane,
+                OGS_GTP2_F_TEID_S10_MME_GTP_C,
+                &out.remote_ip, &out.remote_teid) != OGS_OK)
+        return OGS_ERROR;
+    memcpy(&indication, rsp->indication_flags.data, rsp->indication_flags.len);
+    if (!indication.sgw_change_indication)
+        return OGS_ERROR;
+    b = &rsp->list_of_set_up_bearers[0];
+    if (!b->presence || !b->eps_bearer_id.presence ||
+            b->eps_bearer_id.u8 != ebi)
+        return OGS_ERROR;
+    if (b->s1_u_enodeb_f_teid.presence || b->s4_u_sgsn_f_teid.presence ||
+            b->s5_s8_u_sgw_f_teid.presence || b->s5_s8_u_pgw_f_teid.presence)
+        return OGS_ERROR;
+    for (i = 1; i < OGS_BEARER_PER_UE; i++)
+        if (rsp->list_of_set_up_bearers[i].presence)
+            return OGS_ERROR;
+    if (!rsp->e_utran_transparent_container.presence ||
+            !rsp->e_utran_transparent_container.data ||
+            rsp->e_utran_transparent_container.len < 2 ||
+            rsp->e_utran_transparent_container.len >
+                MME_S10_TRANSPARENT_MAX_LEN + 1)
+        return OGS_ERROR;
+    container = rsp->e_utran_transparent_container.data;
+    if (container[0] != S10_F_CONTAINER_EUTRAN)
+        return OGS_ERROR;
+    out.container_len = rsp->e_utran_transparent_container.len - 1;
+    memcpy(out.container, container + 1, out.container_len);
+    *admission = out;
+    return OGS_OK;
 }
