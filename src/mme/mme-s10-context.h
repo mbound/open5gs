@@ -65,6 +65,10 @@ int mme_s10_advance_next_hop(mme_ue_t *ue);
 mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
         const mme_s10_pdn_snapshot_t *pdn);
 
+/* Decode a TBCD IMSI without accepting invalid digits or noncanonical
+ * padding. Caller provides OGS_MAX_IMSI_BCD_LEN + 1 output bytes. */
+int mme_s10_decode_imsi(const uint8_t *imsi, size_t len, char *digits);
+
 int mme_s10_mm_context_encode(
         const mme_ue_t *ue, uint8_t *buffer, size_t capacity, size_t *written);
 int mme_s10_mm_context_decode(
