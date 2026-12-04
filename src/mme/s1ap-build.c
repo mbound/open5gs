@@ -21,9 +21,36 @@
 
 #include "mme-sm.h"
 #include "s1ap-build.h"
+#include "mme-s10-context.h"
+#include "S1AP_EPLMNs.h"
+#include "S1AP_HandoverRestrictionList.h"
 #include "S1AP_E-RABToBeSwitchedULList.h"
 #include "S1AP_E-RABSubjecttoDataForwardingList.h"
 #include "S1AP_E-RABToBeSetupListHOReq.h"
+
+/* Use the same explicit subscriber policy as NAS Attach/TAU Accept.
+ * Leave ordinary EPC signaling unchanged when no equivalent is allowed. */
+static S1AP_HandoverRestrictionList_t *build_s10_handover_restriction(mme_ue_t *ue)
+{
+    ogs_plmn_id_t plmns[OGS_NAS_MAX_PLMN];
+    int i, count = mme_s10_ue_eplmns(ue, plmns);
+    S1AP_HandoverRestrictionList_t *restriction;
+    if (!count)
+        return NULL;
+    restriction = CALLOC(1, sizeof(*restriction));
+    ogs_assert(restriction);
+    ogs_asn_buffer_to_OCTET_STRING(&ue->tai.plmn_id, OGS_PLMN_ID_LEN,
+            &restriction->servingPLMN);
+    restriction->equivalentPLMNs = CALLOC(1, sizeof(*restriction->equivalentPLMNs));
+    ogs_assert(restriction->equivalentPLMNs);
+    for (i = 0; i < count; i++) {
+        S1AP_PLMNidentity_t *id = CALLOC(1, sizeof(*id));
+        ogs_assert(id);
+        ogs_asn_buffer_to_OCTET_STRING(&plmns[i], OGS_PLMN_ID_LEN, id);
+        ASN_SEQUENCE_ADD(restriction->equivalentPLMNs, id);
+    }
+    return restriction;
+}
 
 ogs_pkbuf_t *s1ap_build_setup_rsp(void)
 {
@@ -386,6 +413,20 @@ ogs_pkbuf_t *s1ap_build_downlink_nas_transport(
         ogs_asn_calloc_protocol_ies(&asn_DEF_S1AP_DownlinkNASTransport);
     ogs_assert(DownlinkNASTransport->protocolIEs);
 
+    {
+        S1AP_HandoverRestrictionList_t *restriction =
+            build_s10_handover_restriction(mme_ue_find_by_id(enb_ue->mme_ue_id));
+        if (restriction) {
+            ie = CALLOC(1, sizeof(*ie));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
+            ie->id = S1AP_ProtocolIE_ID_id_HandoverRestrictionList;
+            ie->criticality = S1AP_Criticality_ignore;
+            ie->value.present = S1AP_DownlinkNASTransport_IEs__value_PR_HandoverRestrictionList;
+            ie->value.choice.HandoverRestrictionList = restriction;
+        }
+    }
+
     ie = CALLOC(1, sizeof(*ie));
     ogs_assert(ie);
     ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
@@ -569,6 +610,20 @@ ogs_pkbuf_t *s1ap_build_initial_context_setup_request(
     InitialContextSetupRequest->protocolIEs =
         ogs_asn_calloc_protocol_ies(&asn_DEF_S1AP_InitialContextSetupRequest);
     ogs_assert(InitialContextSetupRequest->protocolIEs);
+
+    {
+        S1AP_HandoverRestrictionList_t *restriction =
+            build_s10_handover_restriction(mme_ue);
+        if (restriction) {
+            ie = CALLOC(1, sizeof(*ie));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+            ie->id = S1AP_ProtocolIE_ID_id_HandoverRestrictionList;
+            ie->criticality = S1AP_Criticality_ignore;
+            ie->value.present = S1AP_InitialContextSetupRequestIEs__value_PR_HandoverRestrictionList;
+            ie->value.choice.HandoverRestrictionList = restriction;
+        }
+    }
 
     ie = CALLOC(1, sizeof(*ie));
     ogs_assert(ie);
@@ -2799,6 +2854,20 @@ ogs_pkbuf_t *s1ap_build_handover_request(
     HandoverRequest->protocolIEs =
         ogs_asn_calloc_protocol_ies(&asn_DEF_S1AP_HandoverRequest);
     ogs_assert(HandoverRequest->protocolIEs);
+
+    {
+        S1AP_HandoverRestrictionList_t *restriction =
+            build_s10_handover_restriction(mme_ue);
+        if (restriction) {
+            ie = CALLOC(1, sizeof(*ie));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+            ie->id = S1AP_ProtocolIE_ID_id_HandoverRestrictionList;
+            ie->criticality = S1AP_Criticality_ignore;
+            ie->value.present = S1AP_HandoverRequestIEs__value_PR_HandoverRestrictionList;
+            ie->value.choice.HandoverRestrictionList = restriction;
+        }
+    }
 
     ie = CALLOC(1, sizeof(*ie));
     ogs_assert(ie);
