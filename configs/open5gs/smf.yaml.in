@@ -24,6 +24,12 @@ smf:
     client:
       upf:
         - address: 127.0.0.7
+  # Experimental S10 inter-SGW relocation: explicitly allow both
+  # SGW-C IPv4 endpoints on the retained home P-GW.
+  # Without this list, legacy EPC Modify Bearer behavior is unchanged.
+#  s10_sgw_peers:
+#    - 10.10.10.2
+#    - 10.10.20.2
   gtpc:
     server:
       - address: 127.0.0.4
