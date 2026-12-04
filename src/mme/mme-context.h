@@ -231,6 +231,7 @@ typedef struct mme_s10_peer_s {
     ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
     bool prepare_only; /* explicit lab-only staging/admission test */
     bool experimental_handover; /* explicit opt-in to restricted S10 profile */
+    bool equivalent_plmn; /* independent, explicit NAS/RAN mobility policy */
 #define MME_S10_MAX_AUTHORIZED_IMSI 32
     int num_authorized_imsi;
     char authorized_imsi[MME_S10_MAX_AUTHORIZED_IMSI][OGS_MAX_IMSI_BCD_LEN + 1];
