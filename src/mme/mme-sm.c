@@ -759,9 +759,28 @@ void mme_state_operational(ogs_fsm_t *s, mme_event_t *e)
             ogs_assert(r != OGS_ERROR);
 
             break;
-        case OGS_DIAM_S6A_CMD_CODE_UPDATE_LOCATION:
+        case OGS_DIAM_S6A_CMD_CODE_UPDATE_LOCATION: {
+            bool relocated = mme_ue->s10_location_update_pending;
+            if (relocated && !mme_ue->s10_location_update_inflight)
+                break;
             ogs_debug("OGS_DIAM_S6A_CMD_CODE_UPDATE_LOCATION");
             emm_cause = mme_s6a_handle_ula(mme_ue, s6a_message);
+            if (relocated && emm_cause == OGS_NAS_EMM_CAUSE_REQUEST_ACCEPTED) {
+                mme_event_t event = {0};
+                event.mme_ue_id = mme_ue->id;
+                if (MME_NEXT_GUTI_IS_AVAILABLE(mme_ue))
+                    ogs_fsm_tran(&mme_ue->sm, emm_state_initial_context_setup, &event);
+                break;
+            }
+            if (relocated) {
+                mme_ue->s10_location_update_pending = false;
+                mme_ue->s10_location_update_inflight = false;
+                if (enb_ue) {
+                    nas_eps_send_tau_reject(enb_ue, mme_ue, emm_cause);
+                    mme_send_delete_session_or_mme_ue_context_release(enb_ue, mme_ue);
+                }
+                break;
+            }
             if (emm_cause != OGS_NAS_EMM_CAUSE_REQUEST_ACCEPTED) {
                 if (mme_ue->nas_eps.type == MME_EPS_TYPE_ATTACH_REQUEST) {
                     ogs_info("[%s] Attach reject [OGS_NAS_EMM_CAUSE:%d]",
@@ -790,6 +809,7 @@ void mme_state_operational(ogs_fsm_t *s, mme_event_t *e)
                 ogs_assert(r != OGS_ERROR);
             }
             break;
+        }
         case OGS_DIAM_S6A_CMD_CODE_PURGE_UE:
             ogs_debug("OGS_DIAM_S6A_CMD_CODE_PURGE_UE");
             mme_s6a_handle_pua(mme_ue, s6a_message);
