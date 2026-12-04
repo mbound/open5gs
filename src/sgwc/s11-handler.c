@@ -21,6 +21,7 @@
 #include "pfcp-path.h"
 
 #include "s11-handler.h"
+#include "s1-relocation.h"
 
 static void gtp_sess_timeout(ogs_gtp_xact_t *xact, void *data)
 {
@@ -163,71 +164,6 @@ static uint8_t pfcp_cause_from_gtp(uint8_t gtp_cause)
     return OGS_PFCP_CAUSE_SYSTEM_FAILURE;
 }
 
-/* A nonzero existing P-GW endpoint in instance 3, without OI or a
- * target eNB endpoint, identifies the restricted S1 preparation profile.
- * Reject other instance-3 profiles rather than falling back to new PDN
- * establishment. Keep the legacy instance-2 X2/TAU path unchanged. */
-static uint32_t relocation_fteid(const ogs_gtp2_tlv_f_teid_t *ie,
-        uint8_t interface_type)
-{
-    ogs_gtp2_f_teid_t f = {0};
-    ogs_ip_t ip = {0};
-
-    if (!ie->presence || !ie->data ||
-            (ie->len != OGS_GTP2_F_TEID_IPV4_LEN &&
-             ie->len != OGS_GTP2_F_TEID_IPV4V6_LEN) ||
-            ie->len > sizeof(f))
-        return 0;
-    memcpy(&f, ie->data, ie->len);
-    if (f.interface_type != interface_type || !f.ipv4 ||
-            ie->len != (f.ipv6 ? OGS_GTP2_F_TEID_IPV4V6_LEN :
-                OGS_GTP2_F_TEID_IPV4_LEN) ||
-            ogs_gtp2_f_teid_to_ip(&f, &ip) != OGS_OK || !ip.addr)
-        return 0;
-    return be32toh(f.teid);
-}
-
-static bool s1_preparation_valid(const ogs_gtp2_message_t *message)
-{
-    const ogs_gtp2_create_session_request_t *req =
-        &message->create_session_request;
-    const ogs_gtp2_tlv_bearer_context_t *b =
-        &req->bearer_contexts_to_be_created[0];
-    ogs_paa_t paa = {0};
-    int i;
-
-    if (message->h.teid != 0 || req->indication_flags.presence ||
-            !req->rat_type.presence ||
-            req->rat_type.u8 != OGS_GTP2_RAT_TYPE_EUTRAN ||
-            !req->serving_network.presence || !req->serving_network.data ||
-            req->serving_network.len != OGS_PLMN_ID_LEN ||
-            !req->pdn_type.presence ||
-            req->pdn_type.u8 != OGS_PDU_SESSION_TYPE_IPV4 ||
-            !req->pdn_address_allocation.presence ||
-            !req->pdn_address_allocation.data ||
-            req->pdn_address_allocation.len != OGS_PAA_IPV4_LEN ||
-            !b->presence || !b->eps_bearer_id.presence ||
-            b->eps_bearer_id.u8 < 5 || b->eps_bearer_id.u8 > 15 ||
-            !b->bearer_level_qos.presence || !b->bearer_level_qos.data ||
-            b->bearer_level_qos.len != GTP2_BEARER_QOS_LEN ||
-            b->s1_u_enodeb_f_teid.presence ||
-            b->s5_s8_u_sgw_f_teid.presence ||
-            !relocation_fteid(&req->sender_f_teid_for_control_plane,
-                OGS_GTP2_F_TEID_S11_MME_GTP_C) ||
-            !relocation_fteid(&req->pgw_s5_s8_address_for_control_plane_or_pmip,
-                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_C) ||
-            !relocation_fteid(&b->s5_s8_u_pgw_f_teid,
-                OGS_GTP2_F_TEID_S5_S8_PGW_GTP_U))
-        return false;
-    memcpy(&paa, req->pdn_address_allocation.data, OGS_PAA_IPV4_LEN);
-    if (paa.session_type != OGS_PDU_SESSION_TYPE_IPV4 || !paa.addr)
-        return false;
-    for (i = 1; i < OGS_BEARER_PER_UE; i++)
-        if (req->bearer_contexts_to_be_created[i].presence)
-            return false;
-    return true;
-}
-
 void sgwc_s11_handle_create_session_request(
         sgwc_ue_t *sgwc_ue, ogs_gtp_xact_t *s11_xact,
         ogs_pkbuf_t *gtpbuf, ogs_gtp2_message_t *message)
@@ -256,10 +192,9 @@ void sgwc_s11_handle_create_session_request(
     ogs_assert(req);
 
     ogs_info("Create Session Request");
-    s1_preparation = req->bearer_contexts_to_be_created[0].
-        s5_s8_u_pgw_f_teid.presence;
+    s1_preparation = sgwc_s1_relocation_requested(req);
     if (s1_preparation)
-        response_teid = relocation_fteid(
+        response_teid = sgwc_relocation_fteid(
                 &req->sender_f_teid_for_control_plane,
                 OGS_GTP2_F_TEID_S11_MME_GTP_C);
 
@@ -271,6 +206,11 @@ void sgwc_s11_handle_create_session_request(
     if (!sgwc_ue) {
         ogs_error("No Context");
         cause_value = OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND;
+    }
+
+    if (s1_preparation && !sgwc_s1_preparation_valid(message)) {
+        cause_value = OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT;
+        goto cleanup;
     }
 
     if (cause_value != OGS_GTP2_CAUSE_REQUEST_ACCEPTED)
@@ -318,11 +258,6 @@ void sgwc_s11_handle_create_session_request(
 
     if (cause_value != OGS_GTP2_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
-
-    if (s1_preparation && !s1_preparation_valid(message)) {
-        cause_value = OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT;
-        goto cleanup;
-    }
 
     /* Add Session */
     sess = sgwc_sess_find_by_ebi(sgwc_ue,
@@ -615,7 +550,7 @@ void sgwc_s11_handle_modify_bearer_request(
                 !bc->presence || !bc->eps_bearer_id.presence ||
                 sgwc_sess_find_by_ebi(sgwc_ue, bc->eps_bearer_id.u8) !=
                     relocation ||
-                !relocation_fteid(&bc->s1_u_enodeb_f_teid,
+                !sgwc_relocation_fteid(&bc->s1_u_enodeb_f_teid,
                     OGS_GTP2_F_TEID_S1_U_ENODEB_GTP_U) ||
                 req->bearer_contexts_to_be_removed.presence) {
             cause_value = OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT;
