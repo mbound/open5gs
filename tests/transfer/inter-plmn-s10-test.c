@@ -140,7 +140,7 @@ static void handover(test_ue_t *ue, test_bearer_t *bearer,
         ogs_socknode_t *from, ogs_socknode_t *to, ogs_socknode_t *gtpu_to,
         const ogs_eps_tai_t *target, uint32_t target_enb,
         ogs_sockaddr_t *target_addr, uint32_t target_sgw,
-        bool prepare_only, uint32_t paa)
+        bool prepare_only, bool reject_target, uint32_t paa)
 {
     ogs_eps_tai_t old_tai = ue->e_tai;
     ogs_ip_t old_sgw_ip = bearer->sgw_s1u_ip;
@@ -164,6 +164,19 @@ static void handover(test_ue_t *ue, test_bearer_t *bearer,
     phase("await target Handover Request");
     read_target_request(to, ue, bearer, target_sgw);
     target_mme = ue->mme_ue_s1ap_id;
+    if (reject_target) {
+        send_s1(to, test_s1ap_build_handover_failure(ue,
+                    S1AP_Cause_PR_radioNetwork,
+                    S1AP_CauseRadioNetwork_ho_failure_in_target_EPC_eNB_or_target_system));
+        ue->mme_ue_s1ap_id = source_mme;
+        ue->enb_ue_s1ap_id = source_enb;
+        expect_s1(from, ue, S1AP_S1AP_PDU_PR_unsuccessfulOutcome,
+                S1AP_ProcedureCode_id_HandoverPreparation);
+        bearer->sgw_s1u_ip = old_sgw_ip;
+        bearer->sgw_s1u_teid = old_sgw_teid;
+        phase("target eNB rejected admission; source preserved");
+        return;
+    }
     bearer->enb_s1u_addr = target_addr;
     bearer->enb_s1u_addr6 = NULL;
     bearer->enb_s1u_teid = old_enb_teid + 1;
@@ -240,6 +253,8 @@ static void run_s10(abts_case *tc, void *data)
     ogs_nas_5gs_mobile_identity_suci_t mobile_identity_suci = {0};
     bool prepare_only = getenv("S10_PREPARE_ONLY") &&
         !strcmp(getenv("S10_PREPARE_ONLY"), "1");
+    bool reject_target = getenv("S10_REJECT_TARGET") &&
+        !strcmp(getenv("S10_REJECT_TARGET"), "1");
 
     ogs_plmn_id_build(&tai_a.plmn_id, 999, 70, 2);
     tai_a.tac = 1;
@@ -413,15 +428,15 @@ static void run_s10(abts_case *tc, void *data)
     ping_path(gtpu1, bearer, paa);
     phase("initial home PDN traffic verified");
     handover(test_ue, bearer, a, b, gtpu2, &tai_b, 0x43,
-            test_self()->gnb2_addr, inet_addr("127.0.2.6"), prepare_only, paa);
-    if (prepare_only) {
+            test_self()->gnb2_addr, inet_addr("127.0.2.6"), prepare_only, reject_target, paa);
+    if (prepare_only || reject_target) {
         ping_path(gtpu1, bearer, paa);
     } else {
         /* Source release complete is asynchronous. Let the retired MME
          * process it before requesting the reverse relocation. */
         ogs_msleep(300);
         handover(test_ue, bearer, b, a, gtpu1, &tai_a, 0x1f2,
-                test_self()->gnb1_addr, inet_addr("127.0.0.6"), false, paa);
+                test_self()->gnb1_addr, inet_addr("127.0.0.6"), false, false, paa);
     }
     ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
     test_gtpu_close(gtpu2);
@@ -429,7 +444,8 @@ static void run_s10(abts_case *tc, void *data)
     testenb_s1ap_close(b);
     testenb_s1ap_close(a);
     test_ue_remove(test_ue);
-    phase(prepare_only ? "PREPARATION PASS" : "BIDIRECTIONAL PASS");
+    phase(reject_target ? "REJECTION PASS" :
+            prepare_only ? "PREPARATION PASS" : "BIDIRECTIONAL PASS");
 }
 
 static void initialize(const char *const argv[])
