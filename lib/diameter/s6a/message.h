@@ -59,6 +59,8 @@ extern "C" {
 #define OGS_DIAM_S6A_ULR_NODE_TYPE_IND                  (1 << 4)
 #define OGS_DIAM_S6A_ULR_INITIAL_ATTACH_IND             (1 << 5)
 #define OGS_DIAM_S6A_ULR_PS_LCS_SUPPORTED_BY_UE         (1 << 6)
+#define OGS_DIAM_S6A_ULR_INTER_PLMN_INTER_MME_HO        (1U << 9)
+#define OGS_DIAM_S6A_ULR_INTRA_PLMN_INTER_MME_HO        (1U << 10)
 
 #define OGS_DIAM_S6A_UE_SRVCC_NOT_SUPPORTED             (0)
 #define OGS_DIAM_S6A_UE_SRVCC_SUPPORTED                 (1)
