@@ -230,6 +230,7 @@ typedef struct mme_s10_peer_s {
     int num_of_tai;
     ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
     bool prepare_only; /* explicit lab-only staging/admission test */
+    bool experimental_handover; /* explicit opt-in to restricted S10 profile */
 } mme_s10_peer_t;
 
 typedef struct mme_sgw_s {
@@ -517,15 +518,34 @@ struct mme_ue_s {
             MME_S10_TARGET_UNCERTAIN,
             MME_S10_TARGET_ADMITTED,
             MME_S10_TARGET_ROLLED_BACK,
+            MME_S10_TARGET_COMMAND_READY,
+            MME_S10_TARGET_COMPLETE_PENDING,
+            MME_S10_TARGET_ACTIVATING,
         } state;
         ogs_gtp_node_t *peer;
         uint32_t remote_teid;
         ogs_pool_id_t fr_xact_id;
         ogs_pool_id_t s11_xact_id;
         uint32_t fr_xid;
+        ogs_pool_id_t complete_xact_id;
+        bool experimental_handover;
         S1AP_Cause_PR cause_group;
         long cause_value;
     } s10;
+    struct {
+        enum {
+            MME_S10_SOURCE_NONE = 0,
+            MME_S10_SOURCE_COMMAND_SENT,
+            MME_S10_SOURCE_RETIRING,
+            MME_S10_SOURCE_DELETE_PENDING,
+            MME_S10_SOURCE_UNCERTAIN,
+            MME_S10_SOURCE_CANCEL_PENDING,
+        } state;
+        ogs_gtp_node_t *peer;
+        uint32_t remote_teid;
+        ogs_pool_id_t xact_id;
+    } s10_source;
+    bool s10_location_update_pending;
 
     struct {
 #define MME_EPS_TYPE_ATTACH_REQUEST                 1
@@ -1361,6 +1381,7 @@ typedef enum {
     MME_UE_IMSI_FROM_SGSN_CONTEXT_RESPONSE,
 } mme_ue_imsi_source_e;
 
+int mme_ue_publish_s10_identity(mme_ue_t *mme_ue);
 int mme_ue_set_imsi(mme_ue_t *mme_ue, char *imsi_bcd,
         mme_ue_imsi_source_e source);
 
