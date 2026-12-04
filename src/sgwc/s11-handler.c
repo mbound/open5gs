@@ -900,14 +900,19 @@ void sgwc_s11_handle_delete_session_request(
     /* A staged target leg does not own the P-GW PDN. Cancellation is
      * strictly local, even if the caller omitted Scope Indication.
      * Do not tear down a leg while the path-switch outcome is ambiguous. */
-    if (sess->s1_relocation == SGWC_S1_RELOCATION_STAGED) {
+    if (sess->s1_relocation == SGWC_S1_RELOCATION_STAGED ||
+            (sess->s1_relocation == SGWC_S1_RELOCATION_CANCELING &&
+             sess->s1_cancel_xact_id == OGS_INVALID_POOL_ID)) {
         if (sgwc_ue->gnode != s11_xact->gnode) {
             cause_value = OGS_GTP2_CAUSE_INVALID_PEER;
             goto cleanup;
         }
+        sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
+        sess->s1_cancel_xact_id = s11_xact->id;
         rv = sgwc_pfcp_send_session_deletion_request(
                 sess, s11_xact->id, gtpbuf);
         if (rv != OGS_OK) {
+            sess->s1_cancel_xact_id = OGS_INVALID_POOL_ID;
             cause_value = OGS_GTP2_CAUSE_SYSTEM_FAILURE;
             goto cleanup;
         }
