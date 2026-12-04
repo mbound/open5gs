@@ -697,6 +697,44 @@ static bool target_cancel(ogs_gtp_xact_t *xact, ogs_gtp2_message_t *message)
     return true;
 }
 
+/* Deliver the E-UTRAN F-Container as MME Status Transfer. */
+static bool target_status_transfer(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(message->h.teid);
+    enb_ue_t *ran;
+    ogs_gtp2_tlv_f_container_t *ie =
+        &message->forward_access_context_notification.e_utran_transparent_container;
+    S1AP_ENB_StatusTransfer_TransparentContainer_t decoded = {0};
+    ogs_pkbuf_t *packet;
+    uint8_t cause = OGS_GTP2_CAUSE_MANDATORY_IE_INCORRECT;
+    if (!ue || ue->s10.peer != xact->gnode ||
+            (ue->s10.state != MME_S10_TARGET_COMMAND_READY &&
+             ue->s10.state != MME_S10_TARGET_COMPLETE_PENDING &&
+             ue->s10.state != MME_S10_TARGET_ACTIVATING))
+        return false;
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    if (ran && ie->presence && ie->data && ie->len > 1 &&
+            ie->len <= MME_S10_TRANSPARENT_MAX_LEN + 1 &&
+            ((uint8_t *)ie->data)[0] == 3) {
+        packet = ogs_pkbuf_alloc(NULL, ie->len - 1);
+        if (packet) {
+            ogs_pkbuf_put_data(packet, (uint8_t *)ie->data + 1, ie->len - 1);
+            if (ogs_asn_decode(
+                        &asn_DEF_S1AP_ENB_StatusTransfer_TransparentContainer,
+                        &decoded, sizeof(decoded), packet) == OGS_OK &&
+                    s1ap_send_mme_status_transfer(ran, &decoded) == OGS_OK)
+                cause = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+            ogs_asn_free(&asn_DEF_S1AP_ENB_StatusTransfer_TransparentContainer,
+                    &decoded);
+            ogs_pkbuf_free(packet);
+        }
+    }
+    ogs_gtp2_send_error_message(xact, ue->s10.remote_teid,
+            OGS_GTP2_FORWARD_ACCESS_CONTEXT_ACKNOWLEDGE_TYPE, cause);
+    return true;
+}
+
 void mme_s10_handle_message(
         ogs_gtp_node_t *gnode, ogs_gtp2_message_t *message)
 {
@@ -709,8 +747,7 @@ void mme_s10_handle_message(
     ogs_assert(gnode);
     ogs_assert(message);
 
-    /* No context transfer, bearer switching or handover activation until
-     * end-to-end S10 procedure support is implemented. */
+    /* S10 mobility is isolated from ordinary S11 transactions. */
     switch (message->h.type) {
     case OGS_GTP2_ECHO_REQUEST_TYPE:
         break;
@@ -719,6 +756,9 @@ void mme_s10_handle_message(
         return;
     case OGS_GTP2_FORWARD_RELOCATION_COMPLETE_ACKNOWLEDGE_TYPE:
         target_complete_ack(gnode, message);
+        return;
+    case OGS_GTP2_FORWARD_ACCESS_CONTEXT_ACKNOWLEDGE_TYPE:
+        mme_s10_source_status_ack(gnode, message);
         return;
     case OGS_GTP2_RELOCATION_CANCEL_RESPONSE_TYPE:
         mme_s10_source_cancel_response(gnode, message);
@@ -780,6 +820,9 @@ void mme_s10_handle_message(
     } else {
         if (message->h.type == OGS_GTP2_FORWARD_RELOCATION_COMPLETE_NOTIFICATION_TYPE &&
                 mme_s10_source_complete(xact, message))
+            return;
+        if (message->h.type == OGS_GTP2_FORWARD_ACCESS_CONTEXT_NOTIFICATION_TYPE &&
+                target_status_transfer(xact, message))
             return;
         if (message->h.type == OGS_GTP2_RELOCATION_CANCEL_REQUEST_TYPE &&
                 target_cancel(xact, message))
