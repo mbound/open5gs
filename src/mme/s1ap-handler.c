@@ -4557,6 +4557,11 @@ void s1ap_handle_enb_status_transfer(
         return;
     }
 
+    if (source_ue->enb_ue_s1ap_id != *ENB_UE_S1AP_ID)
+        return;
+    if (mme_s10_source_status_transfer(source_ue,
+                ENB_StatusTransfer_TransparentContainer))
+        return;
     target_ue = enb_ue_find_by_id(source_ue->target_ue_id);
     if (!target_ue) {
         ogs_error("No Target UE");
