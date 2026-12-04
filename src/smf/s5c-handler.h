@@ -37,6 +37,11 @@ uint8_t smf_s5c_handle_create_session_request(
 uint8_t smf_s5c_handle_delete_session_request(
         smf_sess_t *sess, ogs_gtp_xact_t *xact,
         ogs_gtp2_delete_session_request_t *req);
+/* Return true when a PFCP response belongs to an inter-SGW switch.
+ * The caller must not execute ordinary EPC modification handling. */
+bool smf_s5c_relocation_pfcp_response(smf_sess_t *sess,
+        ogs_pfcp_xact_t *xact, ogs_gtp2_message_t *message,
+        ogs_pfcp_session_modification_response_t *rsp);
 void smf_s5c_handle_modify_bearer_request(
         smf_sess_t *sess, ogs_gtp_xact_t *xact,
         ogs_pkbuf_t *gtpbuf, ogs_gtp2_modify_bearer_request_t *req,
