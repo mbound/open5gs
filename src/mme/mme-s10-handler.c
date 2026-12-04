@@ -9,8 +9,7 @@
 #include "mme-s11-build.h"
 #include "mme-timer.h"
 #include "mme-event.h"
-#include "emm-sm.h"
-#include "esm-sm.h"
+#include "mme-sm.h"
 
 /* A response's TEID is the sender's control-plane TEID, NOT the TEID in
  * the incoming GTP-C header. Zero is used if no valid sender F-TEID is
