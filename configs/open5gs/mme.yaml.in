@@ -17,9 +17,14 @@ mme:
     server:
       - address: 127.0.0.2
     client:
-#      mme:  # Optional S10 peers; mobility procedures not yet enabled
+#      mme:  # Optional S10 peers; positive path is disabled by default
 #        - address: 127.0.0.12
 #          port: 2123
+#          prepare_only: true  # Stage and roll back; no radio execution
+#          experimental_handover: false
+#          equivalent_plmn: false  # Explicit NAS/S1AP equivalence; requires positive mode
+#          authorized_imsi: ["999700000000001"]
+#          authorized_apn: internet
 #          tai:             # Exact target TAI: PLMN ID and LTE TAC
 #            - plmn_id:
 #                mcc: 999
