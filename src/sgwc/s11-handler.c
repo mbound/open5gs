@@ -346,6 +346,8 @@ void sgwc_s11_handle_create_session_request(
         sess->s1_relocation = SGWC_S1_RELOCATION_PREPARING;
         memcpy(&sess->paa, req->pdn_address_allocation.data,
                 OGS_PAA_IPV4_LEN);
+        memcpy(&sess->s1_serving_network, req->serving_network.data,
+                OGS_PLMN_ID_LEN);
     }
 
     ogs_info("UE IMSI[%s] APN[%s]", sgwc_ue->imsi_bcd, sess->session.name);
