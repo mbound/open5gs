@@ -600,3 +600,50 @@ bool mme_s10_peer_authorizes(const mme_s10_peer_t *peer,
             return true;
     return false;
 }
+
+
+int mme_s10_collect_eplmns(ogs_list_t *peers,
+        const ogs_plmn_id_t *serving, const char *imsi, const char *apn,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN])
+{
+    mme_s10_peer_t *peer;
+    int count = 0, i, j;
+    if (!peers || !serving || !out || !imsi || !apn)
+        return 0;
+    ogs_list_for_each(peers, peer) {
+        if (!peer->experimental_handover || !peer->equivalent_plmn ||
+                peer->prepare_only ||
+                !mme_s10_peer_authorizes(peer, imsi, apn) ||
+                peer->num_of_tai <= 0 ||
+                peer->num_of_tai > OGS_MAX_NUM_OF_TAI)
+            continue;
+        for (i = 0; i < peer->num_of_tai; i++) {
+            const ogs_plmn_id_t *candidate = &peer->tai[i].plmn_id;
+            if (!memcmp(serving, candidate, OGS_PLMN_ID_LEN))
+                continue;
+            for (j = 0; j < count; j++)
+                if (!memcmp(&out[j], candidate, OGS_PLMN_ID_LEN))
+                    break;
+            if (j != count)
+                continue;
+            if (count == OGS_NAS_MAX_PLMN)
+                return count;
+            out[count++] = *candidate;
+        }
+    }
+    return count;
+}
+
+int mme_s10_ue_eplmns(mme_ue_t *ue,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN])
+{
+    mme_sess_t *sess;
+    if (!ue)
+        return 0;
+    sess = mme_sess_first(ue);
+    if (!sess || mme_sess_next(sess) || !sess->session ||
+            !sess->session->name)
+        return 0;
+    return mme_s10_collect_eplmns(&mme_self()->s10_peer_list,
+            &ue->tai.plmn_id, ue->imsi_bcd, sess->session->name, out);
+}
