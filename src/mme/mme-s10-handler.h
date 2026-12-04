@@ -17,6 +17,18 @@ extern "C" {
 void mme_s10_handle_message(
         ogs_gtp_node_t *gnode, ogs_gtp2_message_t *message);
 
+/* Target preparation handlers; all return/consume only their own S11
+ * transactions and never call the ordinary attach response path. */
+void mme_s10_target_s11_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message);
+void mme_s10_target_rollback_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message);
+void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause);
+bool mme_s10_target_s1_timeout(enb_ue_t *ran);
+bool mme_s10_target_ran_ack(enb_ue_t *ran, uint32_t enb_ue_id,
+        const struct S1AP_E_RABAdmittedList *admitted,
+        const S1AP_Target_ToSource_TransparentContainer_t *container);
+
 #ifdef __cplusplus
 }
 #endif
