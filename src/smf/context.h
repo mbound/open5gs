@@ -337,6 +337,29 @@ typedef struct smf_sess_s {
     uint32_t        sgw_s5c_teid;   /* SGW-S5C-TEID is received from SGW */
     ogs_ip_t        sgw_s5c_ip;     /* SGW-S5C IPv4/IPv6 */
 
+    /* Restricted S5/S8 inter-SGW relocation: publish new control/user
+     * endpoints only after matching PFCP success. A timeout does not
+     * establish whether the UPF applied the request. */
+    struct {
+        enum {
+            SMF_SGW_RELOCATION_NONE = 0,
+            SMF_SGW_RELOCATION_PENDING,
+            SMF_SGW_RELOCATION_UNCERTAIN,
+        } state;
+        ogs_pool_id_t pfcp_xact_id;
+        ogs_pool_id_t gtp_xact_id;
+        uint32_t gtp_xid;
+        ogs_pool_id_t bearer_id;
+        ogs_gtp_node_t *peer;
+        uint32_t cp_teid;
+        ogs_ip_t cp_ip;
+        uint32_t up_teid;
+        ogs_ip_t up_ip;
+        ogs_plmn_id_t serving_plmn;
+        ogs_pfcp_outer_header_creation_t outer_header;
+        int outer_header_len;
+    } sgw_relocation;
+
     uint64_t        smf_n4_seid;    /* SMF SEID is derived from NODE */
     uint64_t        upf_n4_seid;    /* UPF SEID is received from Peer */
 
