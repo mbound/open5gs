@@ -58,6 +58,7 @@ ogs_pkbuf_t *test_s1ap_build_handover_required(
         S1AP_ENB_ID_PR present, uint32_t enb_id,
         S1AP_Cause_PR group, long cause);
 ogs_pkbuf_t *test_s1ap_build_handover_request_ack(test_ue_t *test_ue);
+ogs_pkbuf_t *test_s1ap_build_handover_request_ack_no_forwarding(test_ue_t *test_ue);
 ogs_pkbuf_t *test_s1ap_build_enb_status_transfer(test_ue_t *test_ue);
 ogs_pkbuf_t *test_s1ap_build_handover_notify(test_ue_t *test_ue);
 
