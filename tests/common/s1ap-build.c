@@ -1959,7 +1959,7 @@ ogs_pkbuf_t *test_s1ap_build_handover_required(
     return ogs_s1ap_encode(&pdu);
 }
 
-ogs_pkbuf_t *test_s1ap_build_handover_request_ack(test_ue_t *test_ue)
+static ogs_pkbuf_t *build_handover_request_ack(test_ue_t *test_ue, bool forwarding)
 {
     int rv;
 
@@ -2088,6 +2088,9 @@ ogs_pkbuf_t *test_s1ap_build_handover_request_ack(test_ue_t *test_ue)
             ogs_asn_uint32_to_OCTET_STRING(
                     bearer->enb_s1u_teid, &e_rab->gTP_TEID);
 
+            if (!forwarding)
+                continue;
+
             e_rab->dL_transportLayerAddress =
                 CALLOC(1, sizeof(*e_rab->dL_transportLayerAddress));
             ogs_assert(e_rab->dL_transportLayerAddress);
@@ -2131,6 +2134,16 @@ ogs_pkbuf_t *test_s1ap_build_handover_request_ack(test_ue_t *test_ue)
             Target_ToSource_TransparentContainer);
 
     return ogs_s1ap_encode(&pdu);
+}
+
+ogs_pkbuf_t *test_s1ap_build_handover_request_ack(test_ue_t *test_ue)
+{
+    return build_handover_request_ack(test_ue, true);
+}
+
+ogs_pkbuf_t *test_s1ap_build_handover_request_ack_no_forwarding(test_ue_t *test_ue)
+{
+    return build_handover_request_ack(test_ue, false);
 }
 
 ogs_pkbuf_t *test_s1ap_build_enb_status_transfer(test_ue_t *test_ue)
