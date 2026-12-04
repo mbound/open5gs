@@ -305,6 +305,14 @@ static int begin_target_preparation(ogs_gtp_xact_t *fr,
         goto local_failure;
     xact->create_action = OGS_GTP_CREATE_IN_S10_PREPARATION;
     xact->local_teid = ue->mme_s11_teid;
+    {
+        ogs_plmn_id_t old_plmn;
+        ogs_nas_to_plmn_id(&old_plmn, req->serving_network.data);
+        ue->s10_location_update_flags =
+            memcmp(&old_plmn, &tai.plmn_id, OGS_PLMN_ID_LEN) ?
+            OGS_DIAM_S6A_ULR_INTER_PLMN_INTER_MME_HO :
+            OGS_DIAM_S6A_ULR_INTRA_PLMN_INTER_MME_HO;
+    }
     ue->s10.peer = fr->gnode;
     ue->s10.experimental_handover =
         mme_s10_peer_find_by_addr(&fr->gnode->addr)->experimental_handover;
@@ -681,6 +689,26 @@ void mme_s10_target_activation_response(ogs_gtp_xact_t *xact,
     ue->s10_location_update_pending = true;
     ue->s10.state = MME_S10_TARGET_NONE;
     ogs_info("S10 target path activated; original PAA and EBI retained");
+    if (ue->s10_early_tau) {
+        mme_event_t *early = NULL;
+        if (ue->s10_early_tau_enb_id == ue->enb_ue_id &&
+                enb_ue_find_by_id(ue->enb_ue_id))
+            early = mme_event_new(MME_EVENT_EMM_MESSAGE);
+        if (early) {
+            early->enb_ue_id = ue->enb_ue_id;
+            early->mme_ue_id = ue->id;
+            early->nas_type = ue->s10_early_tau_nas_type;
+            early->s1ap_code = S1AP_ProcedureCode_id_uplinkNASTransport;
+            early->pkbuf = ue->s10_early_tau;
+            if (ogs_queue_push(ogs_app()->queue, early) != OGS_OK) {
+                ogs_pkbuf_free(early->pkbuf);
+                mme_event_free(early);
+            }
+        } else {
+            ogs_pkbuf_free(ue->s10_early_tau);
+        }
+        ue->s10_early_tau = NULL;
+    }
     return;
 uncertain:
     ue->s10.state = MME_S10_TARGET_UNCERTAIN;
