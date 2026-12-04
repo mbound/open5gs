@@ -345,6 +345,34 @@ void sgwc_sxa_handle_session_establishment_response(
     /* Setup GTP Node */
     OGS_SETUP_GTP_NODE(sess, pgw);
 
+    /* S1 handover preparation ends here: target SGW resources exist,
+     * but the P-GW must remain attached to the source SGW. Never send
+     * a Create Session or Modify Bearer on S5/S8 at this stage. */
+    if (sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING) {
+        sgwc_bearer_t *b = ogs_list_first(&sess->bearer_list);
+        sgwc_tunnel_t *ul = b ? sgwc_ul_tunnel_in_bearer(b) : NULL;
+        if (!ul || !ul->local_teid ||
+                (!ul->local_addr && !ul->local_addr6) ||
+                !ul->remote_teid || !num_of_sgw_s5u) {
+            sgwc_ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+            ogs_gtp_send_error_message(s11_xact,
+                    sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
+                    OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
+                    OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+            ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
+                        sess, OGS_INVALID_POOL_ID, NULL));
+            return;
+        }
+        sess->s1_relocation = SGWC_S1_RELOCATION_STAGED;
+        rv = sgwc_gtp_send_create_session_response(sess, s11_xact);
+        if (rv != OGS_OK) {
+            ogs_error("Cannot acknowledge staged S1 SGW leg");
+            ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
+                        sess, OGS_INVALID_POOL_ID, NULL));
+        }
+        return;
+    }
+
     /* Check Indication */
     if (create_session_request->indication_flags.presence &&
         create_session_request->indication_flags.data &&
