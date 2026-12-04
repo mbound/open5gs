@@ -1,0 +1,61 @@
+name: S10 lean build
+on:
+  push:
+    branches: [feature/s10-gtpv2-control-plane, main]
+    paths:
+      - 'src/**'
+      - 'lib/**'
+      - 'tests/**'
+      - 'configs/**'
+      - 'subprojects/**'
+      - 'meson.build'
+      - 'meson_options.txt'
+      - 'debian/control'
+      - '.github/workflows/s10-ci.yml'
+  pull_request:
+    branches: [main, feature/s10-gtpv2-control-plane]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s10-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config meson ninja-build cmake flex bison git \
+            libgnutls28-dev libgcrypt-dev libssl-dev libidn-dev \
+            libmongoc-dev libbson-dev libsctp-dev libyaml-dev \
+            libmicrohttpd-dev libcurl4-gnutls-dev libnghttp2-dev \
+            libtins-dev libtalloc-dev libc-ares-dev
+      - name: Configure
+        run: meson setup build --buildtype=debugoptimized
+      - name: Compile EPC and regression unit targets
+        run: |
+          ninja -C build -j 4 src/mme/open5gs-mmed src/sgwc/open5gs-sgwcd \
+            src/sgwu/open5gs-sgwud src/smf/open5gs-smfd src/upf/open5gs-upfd \
+            src/hss/open5gs-hssd tests/unit/unit
+          meson test -C build --suite unit --list
+      - name: Unit regressions
+        run: meson test -C build --suite unit --print-errorlogs
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s10-ci-logs
+          path: |
+            build/meson-logs/
+          if-no-files-found: ignore
+          retention-days: 7
