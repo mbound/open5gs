@@ -36,6 +36,64 @@ configuration templates as starting points. Back up existing subscriber
 DBs and configs; do not overwrite a working production installation.
 Use separate config/log/PID/database paths for separate instances.
 
+## Hosted two-EPC software integration harness
+
+The Linux-only native driver `tests/transfer/inter-plmn-s10-test.c`
+uses the existing test UE/eNB S1AP and EPS NAS builders, with separate
+SCTP associations and GTP-U sockets for each MME. The supervisor
+`tests/transfer/s10-lab.py` starts two real MME/SGW-C/SGW-U sets,
+a home HSS/PCRF and a retained SMF/P-GW/UPF, using separate
+loopback endpoints and a fresh MongoDB database name. The lab tests
+only synthetic credentials and uses local TUN ICMP, not Internet
+connectivity.
+
+The [dedicated GitHub Actions workflow](../../.github/workflows/s10-integration.yml)
+runs three independent Linux jobs:
+
+| Mode | Required result |
+|---|---|
+| prepare | Target S11 and S1 admission, deliberate relocation rejection, confirmed target scoped deletion and surviving source traffic |
+| reject | Target eNB sends Handover Failure; source receives preparation failure, target SGW rolls back, original source traffic survives |
+| positive | A→B→A, PDCP status relay, Notify, Complete/Ack, S11/S8 MBR, target TAU Accept/Complete, source release and real GTP-U echo on both legs |
+
+The native driver asserts S1AP outcome and procedure, NAS message type,
+EBI and the received SGW S1-U endpoint; it checks G-PDU echo reply IP
+and RAN TEID before/after mobility. An independent pcap reader checks
+GTPv2-C message directions, accepted/rejected causes, the initial
+PGW control F-TEID retained by both SGWs, no new Create Session at
+the home PGW, and no destructive Delete Session to that PGW.
+These checks do not prove TCP continuity or radio-layer behavior.
+
+To run locally **only on a disposable Linux VM** with MongoDB
+available on loopback and no conflicting Open5GS processes:
+
+```sh
+sudo ip tuntap add name ogstun mode tun
+sudo ip addr add 10.45.0.1/16 dev ogstun
+sudo ip link set ogstun up
+# Install python3-yaml and tcpdump in addition to the build dependencies.
+meson setup build --buildtype=debugoptimized
+ninja -C build -j4
+sudo /usr/bin/python3 tests/transfer/s10-lab.py --build build \
+  --mode prepare --out build/s10-prepare
+sudo /usr/bin/python3 tests/transfer/s10-lab.py --build build \
+  --mode reject --out build/s10-reject
+sudo /usr/bin/python3 tests/transfer/s10-lab.py --build build \
+  --mode positive --out build/s10-positive
+```
+
+Each output directory must be new. Each run is bounded; NF logs and
+the synthetic GTP-C capture are retained, and failures are not converted
+to success. The supervisor terminates only its own child process groups.
+Do not run the lab against an existing EPC or production MongoDB.
+The dedicated job does not add a TUN-dependent test to the generic
+cross-platform Meson suite. First-run validation is required.
+
+Still to add: cancellation/reordering/loss matrix, deliberate PFCP
+failure injection, continuous TCP flow, endurance/resource accounting,
+and multiple PDNs/dedicated bearers. Transparent RRC containers are
+opaque fixtures, not a radio or RRC simulation.
+
 ## LTE topology (example addresses, not assigned defaults)
 
 | NF | EPC A (home, 001-01, TAC 100) | EPC B (visited, 001-02, TAC 200) |
