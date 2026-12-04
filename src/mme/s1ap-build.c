@@ -2953,6 +2953,27 @@ ogs_pkbuf_t *s1ap_build_handover_request(
             ogs_assert(e_rab);
 
             e_rab->e_RAB_ID = bearer->ebi;
+            if (mme_ue->s10.state == MME_S10_TARGET_RAN_PENDING) {
+                /* TS 23.401 5.5.1.2.2 step 5: no direct/indirect
+                 * forwarding connectivity in the restricted profile. */
+                S1AP_ProtocolExtensionContainer_8386P1_t *extensions =
+                    CALLOC(1, sizeof(*extensions));
+                S1AP_E_RABToBeSetupItemHOReq_ExtIEs_t *ext =
+                    CALLOC(1, sizeof(*ext));
+                ogs_assert(extensions && ext);
+                e_rab->iE_Extensions =
+                    (struct S1AP_ProtocolExtensionContainer *)extensions;
+                ASN_SEQUENCE_ADD(extensions, ext);
+                ext->id = S1AP_ProtocolIE_ID_id_Data_Forwarding_Not_Possible;
+                ext->criticality = S1AP_Criticality_ignore;
+                ext->extensionValue.present =
+                    S1AP_E_RABToBeSetupItemHOReq_ExtIEs__extensionValue_PR_Data_Forwarding_Not_Possible;
+                ext->extensionValue.choice.Data_Forwarding_Not_Possible =
+                    CALLOC(1, sizeof(S1AP_Data_Forwarding_Not_Possible_t));
+                ogs_assert(ext->extensionValue.choice.Data_Forwarding_Not_Possible);
+                *ext->extensionValue.choice.Data_Forwarding_Not_Possible =
+                    S1AP_Data_Forwarding_Not_Possible_data_Forwarding_not_Possible;
+            }
             e_rab->e_RABlevelQosParameters =
                 CALLOC(1, sizeof(*e_rab->e_RABlevelQosParameters));
             ogs_assert(e_rab->e_RABlevelQosParameters);
