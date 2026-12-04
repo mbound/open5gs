@@ -547,6 +547,7 @@ struct mme_ue_s {
         ogs_pool_id_t xact_id;
     } s10_source;
     bool s10_location_update_pending;
+    bool s10_location_update_inflight;
 
     struct {
 #define MME_EPS_TYPE_ATTACH_REQUEST                 1
