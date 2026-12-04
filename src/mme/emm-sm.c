@@ -674,6 +674,18 @@ static void common_register_state(ogs_fsm_t *s, mme_event_t *e,
                 mme_ue->tracking_area_update_accept_proc =
                     S1AP_ProcedureCode_id_InitialContextSetup;
 
+            /* TS 23.401 step 18: the relocated MME registers the
+             * subscriber with HSS on the first authenticated TAU.
+             * Do not send TAU Accept before ULA and local GUTI allocation. */
+            if (mme_ue->s10_location_update_pending) {
+                if (!mme_ue->s10_location_update_inflight) {
+                    mme_ue_new_guti(mme_ue);
+                    mme_ue->s10_location_update_inflight = true;
+                    mme_s6a_send_ulr(enb_ue, mme_ue, 0);
+                }
+                break;
+            }
+
             /* Update CSMAP from Tracking area update request */
             mme_ue->csmap = mme_csmap_find_by_tai(&mme_ue->tai);
             if (mme_ue->csmap &&
