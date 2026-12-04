@@ -229,6 +229,7 @@ typedef struct mme_s10_peer_s {
      * No catch-all: the MME must fail closed if target TAI is unknown. */
     int num_of_tai;
     ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
+    bool prepare_only; /* explicit lab-only staging/admission test */
 } mme_s10_peer_t;
 
 typedef struct mme_sgw_s {
@@ -503,6 +504,26 @@ struct mme_ue_s {
     ogs_lnode_t     lnode;
     ogs_pool_id_t   id;
     ogs_fsm_t       sm;     /* A state machine */
+
+    /* S10 target transaction state is distinct from registered EMM state.
+     * The UE is not published in the IMSI hash during preparation. */
+    struct {
+        enum {
+            MME_S10_TARGET_NONE = 0,
+            MME_S10_TARGET_SGW_PENDING,
+            MME_S10_TARGET_RAN_PENDING,
+            MME_S10_TARGET_CANCEL_PENDING,
+            MME_S10_TARGET_UNCERTAIN,
+            MME_S10_TARGET_ADMITTED,
+        } state;
+        ogs_gtp_node_t *peer;
+        uint32_t remote_teid;
+        ogs_pool_id_t fr_xact_id;
+        ogs_pool_id_t s11_xact_id;
+        uint32_t fr_xid;
+        S1AP_Cause_PR cause_group;
+        long cause_value;
+    } s10;
 
     struct {
 #define MME_EPS_TYPE_ATTACH_REQUEST                 1
