@@ -238,6 +238,38 @@ static void sess_timeout(ogs_pfcp_xact_t *xact, void *data)
         return;
     }
 
+    if (sess->s1_relocation != SGWC_S1_RELOCATION_NONE) {
+        sgwc_ue_t *ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+        ogs_gtp_xact_t *s11 = ogs_gtp_xact_find_by_id(xact->assoc_xact_id);
+        uint8_t response_type = 0;
+
+        if (type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE &&
+                sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING) {
+            /* Unknown UP SEID: cannot safely issue a deletion yet.
+             * Retain the non-active context for reconciliation. */
+            response_type = OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE;
+        } else if (type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE &&
+                sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
+                sess->s1_activation_xact_id == xact->assoc_xact_id &&
+                sess->s1_s5_xact_id == OGS_INVALID_POOL_ID) {
+            /* No PGW signalling has happened. Retry is possible. */
+            sess->s1_relocation = SGWC_S1_RELOCATION_STAGED;
+            sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+            response_type = OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE;
+        } else if (type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE &&
+                sess->s1_relocation == SGWC_S1_RELOCATION_CANCELING &&
+                sess->s1_cancel_xact_id == xact->assoc_xact_id) {
+            /* Retry local deletion, never reactivate this canceled leg. */
+            sess->s1_cancel_xact_id = OGS_INVALID_POOL_ID;
+            response_type = OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE;
+        }
+        if (response_type && s11 && ue && s11->gnode == ue->gnode)
+            ogs_gtp_send_error_message(s11, ue->mme_s11_teid,
+                    response_type, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
+        if (response_type)
+            return;
+    }
+
     switch (type) {
     case OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE:
         ogs_error("No PFCP session establishment response");
