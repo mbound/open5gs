@@ -27,6 +27,7 @@ testapp_inter_amf_n2_exe = executable('inter-amf-n2',
     dependencies : libtest5gc_dep)
 
 test('inter-amf-n2', testapp_inter_amf_n2_exe,
+    args : ['-e', 'info'],
     is_parallel : false, suite: '5gc')
 
 testapp_inter_plmn_hr_n2_sources = files('''
@@ -43,6 +44,7 @@ testapp_inter_plmn_hr_n2_exe = executable('inter-plmn-hr-n2',
     dependencies : libtest5gc_dep)
 
 test('inter-plmn-hr-n2', testapp_inter_plmn_hr_n2_exe,
+    args : ['-e', 'info'],
     is_parallel : false, suite: '5gc')
 
 testapp_transfer_sources = files('''
