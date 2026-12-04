@@ -8,7 +8,7 @@
 #include "mme-s10-build.h"
 
 /* Sends a validated source Forward Relocation Request (133).
- * The target acceptance/HO Command procedure is NOT implemented yet.
+ * Positive handover is restricted to explicitly opted-in peers.
  * An unsupported response or timeout fails the S1AP handover preparation
  * without deleting or re-establishing the source PDN connection.
  */
@@ -29,5 +29,9 @@ void mme_s10_source_retirement_response(ogs_gtp_xact_t *xact,
         ogs_gtp2_message_t *message);
 bool mme_s10_source_cancel(enb_ue_t *ran);
 void mme_s10_source_cancel_response(ogs_gtp_node_t *gnode,
+        ogs_gtp2_message_t *message);
+bool mme_s10_source_status_transfer(enb_ue_t *ran,
+        S1AP_ENB_StatusTransfer_TransparentContainer_t *container);
+void mme_s10_source_status_ack(ogs_gtp_node_t *gnode,
         ogs_gtp2_message_t *message);
 #endif
