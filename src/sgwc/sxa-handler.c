@@ -322,6 +322,21 @@ void sgwc_sxa_handle_session_establishment_response(
     ogs_info("    SGW_S5C_TEID[0x%x] PGW_S5C_TEID[0x%x]",
         sess->sgw_s5c_teid, sess->pgw_s5c_teid);
 
+    /* Save the UP SEID before inspecting created PDRs, so a malformed
+     * preparation response can be unwound locally. */
+    if (sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING) {
+        up_f_seid = pfcp_rsp->up_f_seid.data;
+        sess->sgwu_sxa_seid = be64toh(up_f_seid->seid);
+        if (!sess->sgwu_sxa_seid) {
+            sgwc_ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+            ogs_gtp_send_error_message(s11_xact,
+                    sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
+                    OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
+                    OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+            return;
+        }
+    }
+
     /* Data Plane(DL) : SGW-S5U */
     i = 0;
     ogs_list_for_each(&sess->bearer_list, bearer) {
@@ -339,6 +354,11 @@ void sgwc_sxa_handle_session_establishment_response(
                     s11_xact, sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
                     OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
                     OGS_GTP2_CAUSE_GRE_KEY_NOT_FOUND);
+            if (sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING) {
+                sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
+                ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
+                            sess, OGS_INVALID_POOL_ID, NULL));
+            }
             return;
         }
 
@@ -414,6 +434,7 @@ void sgwc_sxa_handle_session_establishment_response(
         rv = sgwc_gtp_send_create_session_response(sess, s11_xact);
         if (rv != OGS_OK) {
             ogs_error("Cannot acknowledge staged S1 SGW leg");
+            sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
             ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
                         sess, OGS_INVALID_POOL_ID, NULL));
         }
@@ -1402,6 +1423,9 @@ void sgwc_sxa_handle_session_modification_response(
                 }
 
                 if (sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING) {
+                    if (sess->s1_activation_xact_id != s11_xact->id ||
+                            sess->s1_s5_xact_id != OGS_INVALID_POOL_ID)
+                        return;
                     rv = activate_s1_relocation(sess, s11_xact, gtp_req);
                     if (rv != OGS_OK) {
                         if (sess->s1_relocation != SGWC_S1_RELOCATION_UNCERTAIN)
