@@ -273,10 +273,25 @@ cleanup:
     if (rx) ogs_free(rx);
 }
 
+static void s10_imsi_validation_test(abts_case *tc, void *data)
+{
+    uint8_t imsi[] = {0x99, 0x79, 0x10, 0x00, 0x00, 0x00, 0x00, 0xf1};
+    char digits[OGS_MAX_IMSI_BCD_LEN + 1] = {0};
+    ABTS_INT_EQUAL(tc, OGS_OK, mme_s10_decode_imsi(imsi, sizeof(imsi), digits));
+    ABTS_INT_EQUAL(tc, 0, strcmp("999701000000001", digits));
+    imsi[7] = 0x11; /* Sixteen digits are not an IMSI */
+    ABTS_INT_EQUAL(tc, OGS_ERROR, mme_s10_decode_imsi(imsi, sizeof(imsi), digits));
+    imsi[7] = 0xf1;
+    imsi[1] = 0xf9; /* Padding before the last octet */
+    ABTS_INT_EQUAL(tc, OGS_ERROR, mme_s10_decode_imsi(imsi, sizeof(imsi), digits));
+    ABTS_INT_EQUAL(tc, 0, strcmp("999701000000001", digits));
+}
+
 abts_suite *test_mme_s10_context(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
     abts_run_test(suite, s10_eps_security_context_test, NULL);
     abts_run_test(suite, s10_ipv4_pdn_context_test, NULL);
+    abts_run_test(suite, s10_imsi_validation_test, NULL);
     return suite;
 }
