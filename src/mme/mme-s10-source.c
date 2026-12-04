@@ -59,7 +59,7 @@ int mme_s10_start_forward_relocation(
     sess = mme_sess_first(ue);
     if (!sess || mme_sess_next(sess) ||
             ((peer->prepare_only || peer->experimental_handover) &&
-             !mme_s10_peer_authorizes(peer, ue->imsi_bcd, sess->session.name)))
+             (!sess->session || !mme_s10_peer_authorizes(peer, ue->imsi_bcd, sess->session->name))))
         return OGS_ERROR;
     sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
     if (!sgw || !sgw->gnode || !sgw->sgw_s11_teid ||
