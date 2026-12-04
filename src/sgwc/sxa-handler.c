@@ -581,6 +581,7 @@ static int activate_s1_relocation(sgwc_sess_t *sess,
     if (!s5)
         goto done;
     s5->local_teid = sess->sgw_s5c_teid;
+    s5->modify_action = OGS_GTP_MODIFY_IN_S1_RELOCATION;
     sess->s1_s5_xact_id = s5->id;
     ogs_gtp_xact_associate(s11, s5);
     rv = ogs_gtp_xact_commit(s5);
