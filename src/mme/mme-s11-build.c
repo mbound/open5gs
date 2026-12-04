@@ -548,7 +548,8 @@ ogs_pkbuf_t *mme_s11_build_delete_session_request(
             uli_buf, OGS_GTP2_MAX_ULI_LEN);
 
     memset(&indication, 0, sizeof(ogs_gtp2_indication_t));
-    if (action == OGS_GTP_DELETE_IN_PATH_SWITCH_REQUEST) {
+    if (action == OGS_GTP_DELETE_IN_PATH_SWITCH_REQUEST ||
+            action == OGS_GTP_DELETE_IN_S10_ROLLBACK) {
         indication.scope_indication = 1;
     } else {
         indication.operation_indication = 1;
