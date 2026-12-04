@@ -29,6 +29,8 @@ static void s10_eps_security_context_test(abts_case *tc, void *data)
     source->ul_count.i32 = 0x003456;
     source->ul_count_accepted = true;
     source->nhcc = 6;
+    source->ambr.uplink = 15000000;
+    source->ambr.downlink = 50000000;
     source->ue_network_capability.length = 2;
     source->ue_network_capability.eea = 0xF0;
     source->ue_network_capability.eia = 0xF0;
@@ -44,14 +46,15 @@ static void s10_eps_security_context_test(abts_case *tc, void *data)
     ABTS_TRUE(tc, written >= 80);
     /* MM Context type 107 VALUE starts with Security Mode 4 and NHI=1. */
     ABTS_INT_EQUAL(tc, 0x92, encoded[0]);
-    ABTS_INT_EQUAL(tc, 0, encoded[1]); /* no old context/vectors */
+    ABTS_INT_EQUAL(tc, 2, encoded[1]); /* UAMBRI, no old context/vectors */
     ABTS_INT_EQUAL(tc, 0x22, encoded[2]); /* 128-EIA2, 128-EEA2 */
     ABTS_INT_EQUAL(tc, 0x00, encoded[3]);
     ABTS_INT_EQUAL(tc, 0x02, encoded[4]);
     ABTS_INT_EQUAL(tc, 0x34, encoded[5]);
-    ABTS_INT_EQUAL(tc, 0, encoded[41]); /* DRX parameter */
-    ABTS_INT_EQUAL(tc, 0, encoded[42]);
-    ABTS_INT_EQUAL(tc, 6, encoded[75]); /* NCC */ /* NH chaining counter */
+    ABTS_INT_EQUAL(tc, source->nh[0], encoded[41]); /* DRXI=0 */
+    ABTS_INT_EQUAL(tc, 6, encoded[73]); /* NCC */
+    ABTS_INT_EQUAL(tc, 0x3a, encoded[76]); /* 15000 kbps */
+    ABTS_INT_EQUAL(tc, 0x98, encoded[77]);
     ABTS_INT_EQUAL(tc, OGS_OK,
             mme_s10_mm_context_decode(target, encoded, written));
     ABTS_INT_EQUAL(tc, source->nas_eps.mme.ksi,
@@ -67,6 +70,8 @@ static void s10_eps_security_context_test(abts_case *tc, void *data)
             target->ue_network_capability.eea);
     ABTS_INT_EQUAL(tc, 2, target->selected_int_algorithm);
     ABTS_TRUE(tc, target->security_context_available);
+    ABTS_INT_EQUAL(tc, source->ambr.uplink, target->ambr.uplink);
+    ABTS_INT_EQUAL(tc, source->ambr.downlink, target->ambr.downlink);
 
     /* No partial writes are permitted when input is malformed. */
     ABTS_INT_EQUAL(tc, OGS_ERROR,
