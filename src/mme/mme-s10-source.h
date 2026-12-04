@@ -21,4 +21,13 @@ int mme_s10_start_forward_relocation(
 /* Dispatch only responses to locally initiated source handovers. */
 void mme_s10_handle_forward_relocation_response(
         ogs_gtp_node_t *gnode, ogs_gtp2_message_t *message);
+/* Complete notification is accepted only from the admitted S10 peer. */
+bool mme_s10_source_complete(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message);
+bool mme_s10_source_holding_expire(mme_ue_t *ue);
+void mme_s10_source_retirement_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message);
+bool mme_s10_source_cancel(enb_ue_t *ran);
+void mme_s10_source_cancel_response(ogs_gtp_node_t *gnode,
+        ogs_gtp2_message_t *message);
 #endif
