@@ -230,7 +230,7 @@ static void run_s10(abts_case *tc, void *data)
 {
     int rv;
     ogs_socknode_t *a, *b, *gtpu1, *gtpu2;
-    ogs_pkbuf_t *emmbuf, *esmbuf, *sendbuf, *recvbuf;
+    ogs_pkbuf_t *emmbuf, *esmbuf, *sendbuf;
     test_ue_t *test_ue;
     test_sess_t *sess;
     test_bearer_t *bearer;
@@ -306,14 +306,15 @@ static void run_s10(abts_case *tc, void *data)
     test_ue->initial_ue_param.gummei.mme_code = 1;
     sendbuf = test_s1ap_build_initial_ue_message(
             test_ue, emmbuf, S1AP_RRC_Establishment_Cause_mo_Signalling, false);
-    ogs_assert(rv == OGS_OK);
+    ogs_assert(sendbuf);
     rv = testenb_s1ap_send(a, sendbuf);
     ogs_assert(rv == OGS_OK);
 
     /* Receive Identity Request */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
+    test_ue->emm_message_type = 0;
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_downlinkNASTransport);
+    ogs_assert(test_ue->emm_message_type == OGS_NAS_EPS_IDENTITY_REQUEST);
 
     /* Send Identity response */
     emmbuf = testemm_build_identity_response(test_ue);
@@ -324,9 +325,10 @@ static void run_s10(abts_case *tc, void *data)
     ogs_assert(rv == OGS_OK);
 
     /* Receive Authentication Request */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
+    test_ue->emm_message_type = 0;
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_downlinkNASTransport);
+    ogs_assert(test_ue->emm_message_type == OGS_NAS_EPS_AUTHENTICATION_REQUEST);
 
     /* Send Authentication response */
     emmbuf = testemm_build_authentication_response(test_ue);
@@ -337,9 +339,10 @@ static void run_s10(abts_case *tc, void *data)
     ogs_assert(rv == OGS_OK);
 
     /* Receive Security mode Command */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
+    test_ue->emm_message_type = 0;
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_downlinkNASTransport);
+    ogs_assert(test_ue->emm_message_type == OGS_NAS_EPS_SECURITY_MODE_COMMAND);
 
     /* Send Security mode complete */
     test_ue->mobile_identity_imeisv_presence = true;
@@ -351,9 +354,10 @@ static void run_s10(abts_case *tc, void *data)
     ogs_assert(rv == OGS_OK);
 
     /* Receive ESM Information Request */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
+    test_ue->esm_message_type = 0;
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_downlinkNASTransport);
+    ogs_assert(test_ue->esm_message_type == OGS_NAS_EPS_ESM_INFORMATION_REQUEST);
 
     /* Send ESM Information Response */
     esmbuf = testesm_build_esm_information_response(sess);
@@ -366,9 +370,9 @@ static void run_s10(abts_case *tc, void *data)
     /* Receive Initial Context Setup Request +
      * Attach Accept +
      * Activate Default Bearer Context Request */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_InitialContextSetup);
+    ogs_assert(test_ue->emm_message_type == OGS_NAS_EPS_ATTACH_ACCEPT);
 
     /* Send UE Capability Info Indication */
     sendbuf = tests1ap_build_ue_radio_capability_info_indication(test_ue);
@@ -397,11 +401,9 @@ static void run_s10(abts_case *tc, void *data)
     ogs_assert(rv == OGS_OK);
 
     /* Receive EMM information */
-    recvbuf = read_s1(a);
-    ogs_assert(recvbuf);
-    tests1ap_recv(test_ue, recvbuf);
-
-
+    test_ue->emm_message_type = 0;
+    expect_s1(a, test_ue, S1AP_S1AP_PDU_PR_initiatingMessage,
+            S1AP_ProcedureCode_id_downlinkNASTransport);
     ogs_assert(test_ue->emm_message_type == OGS_NAS_EPS_EMM_INFORMATION);
     ogs_assert(ogs_list_count(&sess->bearer_list) == 1);
     bearer = test_bearer_find_by_ue_ebi(test_ue, 5);
