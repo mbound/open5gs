@@ -4391,6 +4391,8 @@ void s1ap_handle_handover_cancel(mme_enb_t *enb, ogs_s1ap_message_t *message)
         return;
     }
 
+    if (mme_s10_source_cancel(source_ue))
+        return;
     target_ue = enb_ue_find_by_id(source_ue->target_ue_id);
     if (!target_ue) {
         ogs_error("No Target UE");
@@ -4685,6 +4687,8 @@ void s1ap_handle_handover_notification(
         return;
     }
 
+    if (mme_s10_target_notify(target_ue, *ENB_UE_S1AP_ID, TAI, EUTRAN_CGI))
+        return;
     source_ue = enb_ue_find_by_id(target_ue->source_ue_id);
     if (!source_ue) {
         ogs_error("No Source UE");
