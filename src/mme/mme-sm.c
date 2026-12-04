@@ -271,8 +271,9 @@ void mme_state_operational(ogs_fsm_t *s, mme_event_t *e)
 
         mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
 
-        if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
-            ogs_warn("Dropping EMM on provisional S10 target");
+        if (mme_ue && (mme_ue->s10.state != MME_S10_TARGET_NONE ||
+                mme_ue->s10_source.state != MME_S10_SOURCE_NONE)) {
+            ogs_warn("Dropping EMM on S10-owned context");
             ogs_pkbuf_free(pkbuf);
             break;
         }
@@ -466,6 +467,7 @@ void mme_state_operational(ogs_fsm_t *s, mme_event_t *e)
         pkbuf = e->pkbuf;
         ogs_assert(pkbuf);
         if (mme_ue->s10.state != MME_S10_TARGET_NONE ||
+                mme_ue->s10_source.state != MME_S10_SOURCE_NONE ||
                 mme_ue->attach_session_delete_pending || mme_ue->eir_check_pending) {
             ogs_error("[%s] ESM message while "
                     "checking EIR or deleting sessions", mme_ue->imsi_bcd);
