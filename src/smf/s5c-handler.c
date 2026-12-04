@@ -672,6 +672,19 @@ static ogs_pkbuf_t *build_relocation_far(uint8_t type, smf_sess_t *sess,
     return packet;
 }
 
+static bool s10_sgw_authorized(ogs_gtp_node_t *node)
+{
+    ogs_ip_t ip = {0};
+    int i;
+    if (!node || ogs_sockaddr_to_ip(&node->addr, NULL, &ip) != OGS_OK ||
+            !ip.ipv4)
+        return false;
+    for (i = 0; i < smf_self()->num_s10_sgw_peers; i++)
+        if (smf_self()->s10_sgw_peers[i] == ip.addr)
+            return true;
+    return false;
+}
+
 static void begin_sgw_relocation(smf_sess_t *sess, ogs_gtp_xact_t *gtp,
         ogs_pkbuf_t *gtpbuf, ogs_gtp2_modify_bearer_request_t *req,
         ogs_gtp2_sender_f_teid_t *sender)
@@ -851,7 +864,16 @@ void smf_s5c_handle_modify_bearer_request(
         return;
     }
     if (sess->gtp_rat_type == OGS_GTP2_RAT_TYPE_EUTRAN &&
-            sess->gnode != gtp_xact->gnode) {
+            sess->gnode != gtp_xact->gnode &&
+            smf_self()->num_s10_sgw_peers) {
+        if (!s10_sgw_authorized(sess->gnode) ||
+                !s10_sgw_authorized(gtp_xact->gnode)) {
+            ogs_gtp2_send_error_message(gtp_xact,
+                    sender_f_teid->teid_presence ? sender_f_teid->teid : 0,
+                    OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+                    OGS_GTP2_CAUSE_INVALID_PEER);
+            return;
+        }
         begin_sgw_relocation(sess, gtp_xact, gtpbuf, req, sender_f_teid);
         return;
     }
