@@ -1410,6 +1410,8 @@ void sgw_ue_source_associate_target(sgw_ue_t *source_ue, sgw_ue_t *target_ue);
 void sgw_ue_source_deassociate_target(sgw_ue_t *sgw_ue);
 
 mme_sess_t *mme_sess_add(mme_ue_t *mme_ue, uint8_t pti);
+/* Imported established PDN: no new NAS transaction, retain exact EBI. */
+mme_sess_t *mme_sess_add_for_relocation(mme_ue_t *mme_ue, uint8_t ebi);
 void mme_sess_remove(mme_sess_t *sess);
 void mme_sess_remove_all(mme_ue_t *mme_ue);
 void mme_sess_set_session(mme_sess_t *sess, const ogs_session_t *session);
