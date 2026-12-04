@@ -841,6 +841,9 @@ int mme_context_parse_config(void)
                                         ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
                                         int num_of_tai = 0, j;
                                         bool prepare_only = false, experimental_handover = false;
+                                        int num_imsi = 0;
+                                        char imsi[MME_S10_MAX_AUTHORIZED_IMSI][OGS_MAX_IMSI_BCD_LEN + 1] = {{0}};
+                                        char apn[OGS_MAX_APN_LEN + 1] = {0};
 
                                         memset(tai, 0, sizeof(tai));
                                         if (ogs_yaml_iter_type(&peer_array) ==
@@ -921,6 +924,28 @@ int mme_context_parse_config(void)
                                                 if (!v || (strcmp(v, "true") && strcmp(v, "false")))
                                                     return OGS_ERROR;
                                                 experimental_handover = !strcmp(v, "true");
+                                            } else if (!strcmp(key, "authorized_imsi")) {
+                                                ogs_yaml_iter_t values;
+                                                ogs_yaml_iter_recurse(&peer_iter, &values);
+                                                if (ogs_yaml_iter_type(&values) != YAML_SEQUENCE_NODE)
+                                                    return OGS_ERROR;
+                                                while (ogs_yaml_iter_next(&values)) {
+                                                    const char *v = ogs_yaml_iter_value(&values);
+                                                    size_t len;
+                                                    if (!v || (len = strlen(v)) < 5 ||
+                                                            len > 15 || strspn(v, "0123456789") != len ||
+                                                            num_imsi >= MME_S10_MAX_AUTHORIZED_IMSI)
+                                                        return OGS_ERROR;
+                                                    for (j = 0; j < num_imsi; j++)
+                                                        if (!strcmp(v, imsi[j]))
+                                                            return OGS_ERROR;
+                                                    ogs_cpystrn(imsi[num_imsi++], v, sizeof(imsi[0]));
+                                                }
+                                            } else if (!strcmp(key, "authorized_apn")) {
+                                                const char *v = ogs_yaml_iter_value(&peer_iter);
+                                                if (!v || !*v || strlen(v) > OGS_MAX_APN_LEN)
+                                                    return OGS_ERROR;
+                                                ogs_cpystrn(apn, v, sizeof(apn));
                                             } else if (!strcmp(key, "tai")) {
                                                 ogs_yaml_iter_t tai_array, tai_iter;
                                                 ogs_yaml_iter_recurse(&peer_iter, &tai_array);
@@ -989,6 +1014,11 @@ int mme_context_parse_config(void)
                                                 ogs_warn("Unknown S10 peer key '%s'", key);
                                         }
 
+                                        if ((prepare_only || experimental_handover) &&
+                                                (!num_imsi || !apn[0] || !num_of_tai)) {
+                                            ogs_error("Enabled S10 peer requires explicit authorized_imsi, authorized_apn and tai");
+                                            return OGS_ERROR;
+                                        }
                                         for (i = 0; i < num; i++) {
                                             rv = ogs_addaddrinfo(&addr, family,
                                                     hostname[i], port, 0);
@@ -1013,6 +1043,9 @@ int mme_context_parse_config(void)
                                             peer->num_of_tai = num_of_tai;
                                             peer->prepare_only = prepare_only;
                                             peer->experimental_handover = experimental_handover && !prepare_only;
+                                            peer->num_authorized_imsi = num_imsi;
+                                            memcpy(peer->authorized_imsi, imsi, sizeof(imsi));
+                                            memcpy(peer->authorized_apn, apn, sizeof(apn));
                                             memcpy(peer->tai, tai, sizeof(tai));
                                         }
                                     } while (ogs_yaml_iter_type(&peer_array) ==
