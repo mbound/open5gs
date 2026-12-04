@@ -67,6 +67,10 @@ mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
 
 /* Decode a TBCD IMSI without accepting invalid digits or noncanonical
  * padding. Caller provides OGS_MAX_IMSI_BCD_LEN + 1 output bytes. */
+/* Static lab authorization, not a replacement for HSS/roaming agreement. */
+bool mme_s10_peer_authorizes(const mme_s10_peer_t *peer,
+        const char *imsi, const char *apn);
+
 int mme_s10_decode_imsi(const uint8_t *imsi, size_t len, char *digits);
 
 int mme_s10_mm_context_encode(
