@@ -840,7 +840,7 @@ int mme_context_parse_config(void)
                                                 ogs_gtp_self()->gtpc_port;
                                         ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
                                         int num_of_tai = 0, j;
-                                        bool prepare_only = false;
+                                        bool prepare_only = false, experimental_handover = false;
 
                                         memset(tai, 0, sizeof(tai));
                                         if (ogs_yaml_iter_type(&peer_array) ==
@@ -916,6 +916,11 @@ int mme_context_parse_config(void)
                                                 if (!v || (strcmp(v, "true") && strcmp(v, "false")))
                                                     return OGS_ERROR;
                                                 prepare_only = !strcmp(v, "true");
+                                            } else if (!strcmp(key, "experimental_handover")) {
+                                                const char *v = ogs_yaml_iter_value(&peer_iter);
+                                                if (!v || (strcmp(v, "true") && strcmp(v, "false")))
+                                                    return OGS_ERROR;
+                                                experimental_handover = !strcmp(v, "true");
                                             } else if (!strcmp(key, "tai")) {
                                                 ogs_yaml_iter_t tai_array, tai_iter;
                                                 ogs_yaml_iter_recurse(&peer_iter, &tai_array);
@@ -1007,6 +1012,7 @@ int mme_context_parse_config(void)
                                             ogs_assert(peer);
                                             peer->num_of_tai = num_of_tai;
                                             peer->prepare_only = prepare_only;
+                                            peer->experimental_handover = experimental_handover && !prepare_only;
                                             memcpy(peer->tai, tai, sizeof(tai));
                                         }
                                     } while (ogs_yaml_iter_type(&peer_array) ==
@@ -4672,6 +4678,21 @@ static const char *mme_ue_emm_state_name(mme_ue_t *mme_ue)
         return "EXCEPTION";
 
     return "OTHER";
+}
+
+/* Publish the transferred identity without the ordinary attach migration
+ * path, which could destroy an existing active session owner. */
+int mme_ue_publish_s10_identity(mme_ue_t *ue)
+{
+    mme_ue_t *owner;
+    if (!ue || !ue->imsi_len || !ue->imsi_bcd[0])
+        return OGS_ERROR;
+    owner = mme_ue_find_by_imsi(ue->imsi, ue->imsi_len);
+    if (owner && owner != ue)
+        return OGS_ERROR;
+    ogs_hash_set(self.imsi_ue_hash, ue->imsi, ue->imsi_len, ue);
+    ue->hssmap = mme_hssmap_find_by_imsi_bcd(ue->imsi_bcd);
+    return OGS_OK;
 }
 
 int mme_ue_set_imsi(mme_ue_t *mme_ue, char *imsi_bcd,
