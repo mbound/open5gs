@@ -640,7 +640,7 @@ mme_ue_t *mme_s10_allocate_target_ue(
     if (!req || !enb || !tai || !snapshot ||
             !enb->state.s1_setup_success || !enb->enb_id_presence ||
             !same_plmn(&enb->plmn_id, &tai->plmn_id) ||
-            mme_find_served_tai(tai) < 0 ||
+            mme_find_served_tai((ogs_eps_tai_t *)tai) < 0 ||
             mme_s10_preflight_forward_relocation(req, tai,
                 enb->enb_id) != OGS_OK ||
             mme_s10_decode_imsi(req->imsi.data, req->imsi.len, imsi) != OGS_OK ||
