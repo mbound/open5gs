@@ -112,11 +112,15 @@ static void child_main(void *data)
     ogs_assert(out);
 
     while(fgets(buf, OGS_HUGE_LEN, out)) {
-        printf("%s", buf);
+        printf("[%s:%d] %s", current->nf_name, current->index, buf);
+        fflush(stdout);
     }
 
     ret = ogs_proc_join(current, &out_return_code);
     ogs_assert(ret == 0);
+    if (out_return_code != 0)
+        ogs_error("Test NF %s[%d] exited with code %d",
+                current->nf_name, current->index, out_return_code);
     ogs_assert(out_return_code == 0);
 
     ret = ogs_proc_destroy(current);
