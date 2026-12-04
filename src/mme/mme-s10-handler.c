@@ -108,6 +108,7 @@ static void reject_target(mme_ue_t *ue, uint8_t cause)
 static void finish_rollback(mme_ue_t *ue)
 {
     enb_ue_t *ran = enb_ue_find_by_id(ue->enb_ue_id);
+    ue->s10.state = MME_S10_TARGET_ROLLED_BACK;
     if (ran && ran->enb_ue_s1ap_id != INVALID_UE_S1AP_ID) {
         /* Local UE teardown only after target SGW deletion is confirmed. */
         if (s1ap_send_ue_context_release_command(ran,
@@ -133,12 +134,20 @@ void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause)
     ogs_pkbuf_t *packet;
 
     if (!ue || ue->s10.state == MME_S10_TARGET_NONE ||
-            ue->s10.state == MME_S10_TARGET_CANCEL_PENDING)
+            ue->s10.state == MME_S10_TARGET_CANCEL_PENDING ||
+            ue->s10.state == MME_S10_TARGET_ROLLED_BACK ||
+            ue->s10.state == MME_S10_TARGET_SGW_ABORT_PENDING)
         return;
     reject_target(ue, cause);
     ran = enb_ue_find_by_id(ue->enb_ue_id);
     if (ran)
         ogs_timer_stop(ran->t_s1_holding);
+    if (ue->s10.state == MME_S10_TARGET_SGW_PENDING &&
+            ue->s10.s11_xact_id != OGS_INVALID_POOL_ID) {
+        /* Still await the CSR response to obtain the SGW's control TEID. */
+        ue->s10.state = MME_S10_TARGET_SGW_ABORT_PENDING;
+        return;
+    }
     sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
     sess = mme_sess_first(ue);
     if (!sgw || !sgw->sgw_s11_teid || !sess) {
@@ -287,6 +296,7 @@ static int begin_target_preparation(ogs_gtp_xact_t *fr,
     ue->s10.s11_xact_id = xact->id;
     ue->s10.state = MME_S10_TARGET_SGW_PENDING;
     if (ogs_gtp_xact_commit(xact) != OGS_OK) {
+        ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
         mme_s10_target_abort(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
     }
     return OGS_OK;
@@ -309,9 +319,13 @@ void mme_s10_target_s11_response(ogs_gtp_xact_t *xact,
     ogs_pkbuf_t *packet;
     S1AP_Cause_t cause = {0};
     bool header_matches = ue && message->h.teid == ue->mme_s11_teid;
+    bool abort_pending;
     int rv = ogs_gtp_xact_commit(xact);
-    if (!ue || ue->s10.state != MME_S10_TARGET_SGW_PENDING)
+    if (!ue || (ue->s10.state != MME_S10_TARGET_SGW_PENDING &&
+                ue->s10.state != MME_S10_TARGET_SGW_ABORT_PENDING))
         return;
+    abort_pending = ue->s10.state == MME_S10_TARGET_SGW_ABORT_PENDING;
+    ue->s10.state = MME_S10_TARGET_SGW_PENDING;
     ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
     sess = mme_sess_first(ue);
     bearer = sess ? mme_default_bearer_in_sess(sess) : NULL;
@@ -336,7 +350,7 @@ void mme_s10_target_s11_response(ogs_gtp_xact_t *xact,
     sgw->sgw_s11_teid = prepared.s11_teid;
     bearer->sgw_s1u_teid = prepared.s1u_teid;
     bearer->sgw_s1u_ip = prepared.s1u_ip;
-    if (!ran || !target_fr(ue))
+    if (abort_pending || !ran || !target_fr(ue))
         goto failed;
     cause.present = ue->s10.cause_group;
     cause.choice.radioNetwork = ue->s10.cause_value;
@@ -397,8 +411,14 @@ bool mme_s10_target_ran_ack(enb_ue_t *ran, uint32_t enb_ue_id,
     S1AP_E_RABAdmittedItem_t *erab;
     if (!ue || ue->s10.state == MME_S10_TARGET_NONE)
         return false;
-    if (ue->s10.state != MME_S10_TARGET_RAN_PENDING)
+    if (ue->s10.state != MME_S10_TARGET_RAN_PENDING) {
+        /* A delayed admission may arrive while scoped deletion is pending.
+         * Remember the RAN ID so confirmed rollback can release that leg. */
+        if (ue->s10.state == MME_S10_TARGET_CANCEL_PENDING ||
+                ue->s10.state == MME_S10_TARGET_UNCERTAIN)
+            ran->enb_ue_s1ap_id = enb_ue_id;
         return true;
+    }
     ran->enb_ue_s1ap_id = enb_ue_id;
     sess = mme_sess_first(ue);
     bearer = sess ? mme_default_bearer_in_sess(sess) : NULL;
