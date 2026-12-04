@@ -2927,7 +2927,9 @@ ogs_pkbuf_t *s1ap_build_handover_request(
             S1AP_E_RABToBeSetupItemHOReq_t *e_rab = NULL;
             S1AP_GBR_QosInformation_t *gbrQosInformation = NULL;
 
-            if (!OGS_FSM_CHECK(&bearer->sm, esm_state_active)) {
+            if (!OGS_FSM_CHECK(&bearer->sm, esm_state_active) &&
+                    !(mme_ue->s10.state == MME_S10_TARGET_RAN_PENDING &&
+                      bearer->sgw_s1u_teid)) {
                 ogs_warn("No active EPS bearer [%d]", bearer->ebi);
                 ogs_warn("    IMSI[%s] NAS-EPS Type[%d] "
                         "ENB_UE_S1AP_ID[%d] MME_UE_S1AP_ID[%d]",
