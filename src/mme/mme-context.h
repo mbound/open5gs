@@ -529,6 +529,7 @@ struct mme_ue_s {
         uint32_t fr_xid;
         ogs_pool_id_t complete_xact_id;
         bool experimental_handover;
+        bool radio_executed; /* after Notify, never roll back blindly */
         S1AP_Cause_PR cause_group;
         long cause_value;
     } s10;
