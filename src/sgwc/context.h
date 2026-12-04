@@ -81,6 +81,7 @@ typedef enum {
     SGWC_S1_RELOCATION_PREPARING,
     SGWC_S1_RELOCATION_STAGED,
     SGWC_S1_RELOCATION_ACTIVATING,
+    SGWC_S1_RELOCATION_CANCELING,
     SGWC_S1_RELOCATION_UNCERTAIN
 } sgwc_s1_relocation_state_t;
 
@@ -101,7 +102,8 @@ typedef struct sgwc_sess_s {
     ogs_session_t   session;
 
     sgwc_s1_relocation_state_t s1_relocation;
-    ogs_pool_id_t s1_activation_xact_id;
+    ogs_pool_id_t s1_activation_xact_id; /* S11 */
+    ogs_pool_id_t s1_s5_xact_id;         /* S5/S8 */
     ogs_nas_plmn_id_t s1_serving_network;
 
     /* PDN Address Allocation (PAA) */
