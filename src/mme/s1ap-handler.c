@@ -28,6 +28,7 @@
 #include "sgsap-path.h"
 
 #include "mme-s10-source.h"
+#include "mme-s10-handler.h"
 #include "mme-s11-build.h"
 #include "s1ap-build.h"
 #include "s1ap-handler.h"
@@ -3935,6 +3936,10 @@ void s1ap_handle_handover_request_ack(
         return;
     }
 
+    if (mme_s10_target_ran_ack(target_ue, *ENB_UE_S1AP_ID,
+                E_RABAdmittedList, Target_ToSource_TransparentContainer))
+        return;
+
     if (!E_RABAdmittedList) {
         ogs_error("No E_RABAdmittedList");
         r = s1ap_send_error_indication(enb, MME_UE_S1AP_ID, ENB_UE_S1AP_ID,
@@ -4234,6 +4239,14 @@ void s1ap_handle_handover_failure(mme_enb_t *enb, ogs_s1ap_message_t *message)
         return;
     }
 
+    {
+        mme_ue_t *target = mme_ue_find_by_id(target_ue->mme_ue_id);
+        if (target && target->s10.state != MME_S10_TARGET_NONE) {
+            mme_s10_target_abort(target,
+                    OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
+            return;
+        }
+    }
     source_ue = enb_ue_find_by_id(target_ue->source_ue_id);
     if (!source_ue) {
         ogs_error("No Source UE");
