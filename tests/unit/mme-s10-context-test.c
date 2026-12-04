@@ -304,6 +304,49 @@ static void s10_peer_authorization_test(abts_case *tc, void *data)
     ABTS_TRUE(tc, !mme_s10_peer_authorizes(&peer, "00101000000000", "internet"));
 }
 
+static void s10_eplmn_policy_test(abts_case *tc, void *data)
+{
+    ogs_list_t peers;
+    mme_s10_peer_t a = {0}, b = {0};
+    ogs_plmn_id_t serving, target, out[OGS_NAS_MAX_PLMN];
+    const char *imsi = "001010000000001";
+    ogs_list_init(&peers);
+    ogs_plmn_id_build(&serving, 1, 1, 2);
+    ogs_plmn_id_build(&target, 1, 2, 2);
+    a.experimental_handover = true;
+    a.equivalent_plmn = true;
+    a.num_of_tai = 3;
+    a.tai[0].plmn_id = serving;
+    a.tai[1].plmn_id = target;
+    a.tai[2].plmn_id = target;
+    a.tai[2].tac = 3;
+    a.num_authorized_imsi = 1;
+    ogs_cpystrn(a.authorized_imsi[0], imsi, sizeof(a.authorized_imsi[0]));
+    ogs_cpystrn(a.authorized_apn, "internet", sizeof(a.authorized_apn));
+    b.experimental_handover = true;
+    b.num_of_tai = 1;
+    ogs_plmn_id_build(&b.tai[0].plmn_id, 1, 3, 2);
+    b.num_authorized_imsi = 1;
+    ogs_cpystrn(b.authorized_imsi[0], imsi, sizeof(b.authorized_imsi[0]));
+    ogs_cpystrn(b.authorized_apn, "internet", sizeof(b.authorized_apn));
+    ogs_list_add(&peers, &a);
+    ogs_list_add(&peers, &b);
+    ABTS_INT_EQUAL(tc, 1, mme_s10_collect_eplmns(&peers,
+                &serving, imsi, "internet", out));
+    ABTS_INT_EQUAL(tc, 0, memcmp(&target, &out[0], OGS_PLMN_ID_LEN));
+    ABTS_INT_EQUAL(tc, 0, mme_s10_collect_eplmns(&peers,
+                &serving, imsi, "ims", out));
+    ABTS_INT_EQUAL(tc, 0, mme_s10_collect_eplmns(&peers,
+                &serving, "001010000000002", "internet", out));
+    a.prepare_only = true;
+    ABTS_INT_EQUAL(tc, 0, mme_s10_collect_eplmns(&peers,
+                &serving, imsi, "internet", out));
+    a.prepare_only = false;
+    b.equivalent_plmn = true;
+    ABTS_INT_EQUAL(tc, 2, mme_s10_collect_eplmns(&peers,
+                &serving, imsi, "internet", out));
+}
+
 abts_suite *test_mme_s10_context(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -311,5 +354,6 @@ abts_suite *test_mme_s10_context(abts_suite *suite)
     abts_run_test(suite, s10_ipv4_pdn_context_test, NULL);
     abts_run_test(suite, s10_imsi_validation_test, NULL);
     abts_run_test(suite, s10_peer_authorization_test, NULL);
+    abts_run_test(suite, s10_eplmn_policy_test, NULL);
     return suite;
 }
