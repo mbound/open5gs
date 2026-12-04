@@ -566,6 +566,7 @@ void sgwc_s11_handle_modify_bearer_request(
 
     ogs_gtp2_uli_t uli;
     ogs_gtp2_f_teid_t *enb_s1u_teid = NULL;
+    sgwc_sess_t *relocation = NULL;
 
     ogs_assert(s11_xact);
     ogs_assert(message);
@@ -591,6 +592,40 @@ void sgwc_s11_handle_modify_bearer_request(
      * Check Mandatory/Conditional IE Missing
      *****************************************/
     ogs_assert(cause_value == OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
+
+    /* The restricted S1 relocation has a single PDN/default bearer.
+     * Validate the full activation request before changing any FARs. */
+    ogs_list_for_each(&sgwc_ue->sess_list, sess) {
+        if (sess->s1_relocation == SGWC_S1_RELOCATION_NONE)
+            continue;
+        if (sess->s1_relocation != SGWC_S1_RELOCATION_STAGED ||
+                relocation || sgwc_ue->gnode != s11_xact->gnode) {
+            cause_value = OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED;
+            goto cleanup;
+        }
+        relocation = sess;
+    }
+    if (relocation) {
+        ogs_gtp2_tlv_bearer_context_t *bc =
+            &req->bearer_contexts_to_be_modified[0];
+        if (ogs_list_count(&sgwc_ue->sess_list) != 1 ||
+                ogs_list_count(&relocation->bearer_list) != 1 ||
+                !bc->presence || !bc->eps_bearer_id.presence ||
+                sgwc_sess_find_by_ebi(sgwc_ue, bc->eps_bearer_id.u8) !=
+                    relocation ||
+                !relocation_fteid(&bc->s1_u_enodeb_f_teid,
+                    OGS_GTP2_F_TEID_S1_U_ENODEB_GTP_U) ||
+                req->bearer_contexts_to_be_removed.presence) {
+            cause_value = OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT;
+            goto cleanup;
+        }
+        for (i = 1; i < OGS_BEARER_PER_UE; i++) {
+            if (req->bearer_contexts_to_be_modified[i].presence) {
+                cause_value = OGS_GTP2_CAUSE_INVALID_MESSAGE_FORMAT;
+                goto cleanup;
+            }
+        }
+    }
 
     for (i = 0; i < OGS_BEARER_PER_UE; i++) {
         ogs_pfcp_xact_t *current_xact = NULL;
@@ -759,7 +794,20 @@ void sgwc_s11_handle_modify_bearer_request(
             ogs_info("    sess_id=%d xact=%p flags=0x%llx",
                     sess->id, pfcp_xact,
                     (unsigned long long)pfcp_xact->modify_flags);
-            sgwc_pfcp_send_bearer_to_modify_list(sess, pfcp_xact);
+            if (relocation == sess) {
+                sess->s1_relocation = SGWC_S1_RELOCATION_ACTIVATING;
+                sess->s1_activation_xact_id = s11_xact->id;
+            }
+            rv = sgwc_pfcp_send_bearer_to_modify_list(sess, pfcp_xact);
+            if (rv != OGS_OK && relocation == sess) {
+                /* No S5/S8 request has been issued. */
+                sess->s1_relocation = SGWC_S1_RELOCATION_STAGED;
+                sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+                ogs_gtp_send_error_message(s11_xact, sgwc_ue->mme_s11_teid,
+                        OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+                        OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+                return;
+            }
         }
     }
 
@@ -846,6 +894,27 @@ void sgwc_s11_handle_delete_session_request(
         sgwc_ue->mme_s11_teid, sgwc_ue->sgw_s11_teid);
     ogs_info("    SGW_S5C_TEID[0x%x] PGW_S5C_TEID[0x%x]",
         sess->sgw_s5c_teid, sess->pgw_s5c_teid);
+
+    /* A staged target leg does not own the P-GW PDN. Cancellation is
+     * strictly local, even if the caller omitted Scope Indication.
+     * Do not tear down a leg while the path-switch outcome is ambiguous. */
+    if (sess->s1_relocation == SGWC_S1_RELOCATION_STAGED) {
+        if (sgwc_ue->gnode != s11_xact->gnode) {
+            cause_value = OGS_GTP2_CAUSE_INVALID_PEER;
+            goto cleanup;
+        }
+        rv = sgwc_pfcp_send_session_deletion_request(
+                sess, s11_xact->id, gtpbuf);
+        if (rv != OGS_OK) {
+            cause_value = OGS_GTP2_CAUSE_SYSTEM_FAILURE;
+            goto cleanup;
+        }
+        return;
+    }
+    if (sess->s1_relocation != SGWC_S1_RELOCATION_NONE) {
+        cause_value = OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED;
+        goto cleanup;
+    }
 
     if (!sess->gnode) {
         /*
