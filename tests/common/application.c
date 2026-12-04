@@ -81,83 +81,72 @@ void test_app_run(int argc, const char *const argv[],
 #define OGS_ARG_MAX                     256
 
 static ogs_proc_t process[MAX_CHILD_PROCESS];
+static char process_name[MAX_CHILD_PROCESS][32];
 static int process_num = 0;
 
+/* Only the log drain and wait run in the worker. The process slot and
+ * command line are owned by the caller until fork/exec has consumed
+ * them; no worker receives a pointer into a returning stack frame. */
 static void child_main(void *data)
 {
-    thread_data_t *thread_data = data;
-    const char **commandLine = thread_data->commandLine;
-    ogs_proc_t *current = NULL;
-    FILE *out = NULL;
+    ogs_proc_t *current = data;
+    FILE *out = ogs_proc_stdout(current);
     char buf[OGS_HUGE_LEN];
-    int ret = 0, out_return_code = 0;
+    int ret, out_return_code = 0;
 
-    current = &process[process_num++];
-
-    // get name and index of NF into the process.
-    current->nf_name =  ogs_strdup(thread_data->nf_name);
-    current->index = thread_data->index;
-
-    if (process_num > MAX_CHILD_PROCESS) {
-        ogs_fatal("Process limit reached");
-        ogs_assert_if_reached();
-    }
-
-    ret = ogs_proc_create(commandLine,
-            ogs_proc_option_combined_stdout_stderr|
-            ogs_proc_option_inherit_environment,
-            current);
-    ogs_assert(ret == 0);
-    out = ogs_proc_stdout(current);
     ogs_assert(out);
-
-    while(fgets(buf, OGS_HUGE_LEN, out)) {
+    while (fgets(buf, sizeof(buf), out)) {
         printf("[%s:%d] %s", current->nf_name, current->index, buf);
         fflush(stdout);
     }
 
     ret = ogs_proc_join(current, &out_return_code);
-    ogs_assert(ret == 0);
+    ogs_assert(ret == OGS_OK);
     if (out_return_code != 0)
         ogs_error("Test NF %s[%d] exited with code %d",
                 current->nf_name, current->index, out_return_code);
     ogs_assert(out_return_code == 0);
 
     ret = ogs_proc_destroy(current);
-    ogs_assert(ret == 0);
+    ogs_assert(ret == OGS_OK);
 }
 
 ogs_thread_t *test_child_create(const char *name, int index, const char *const argv[])
 {
-    ogs_thread_t *child = NULL;
-    thread_data_t thread_data;
-
+    ogs_thread_t *child;
+    ogs_proc_t *current;
     const char *commandLine[OGS_ARG_MAX];
     int i = 0;
     char command[OGS_MAX_FILEPATH_LEN];
 
-    memset(&thread_data, 0, sizeof(thread_data));
+    ogs_assert(process_num < MAX_CHILD_PROCESS);
+    current = &process[process_num];
+    ogs_cpystrn(process_name[process_num], name,
+            sizeof(process_name[process_num]));
+    current->nf_name = process_name[process_num];
+    current->index = index;
 
-    while(argv[i] && i < 32) {
+    while (i < OGS_ARG_MAX - 1 && argv[i]) {
         commandLine[i] = argv[i];
         i++;
     }
+    ogs_assert(!argv[i]);
     commandLine[i] = NULL;
 
-    /* buildroot/src/mme/open5gs-mmed */
-    ogs_snprintf(command, sizeof command, "%s%s%s%sd",
+    ogs_snprintf(command, sizeof(command), "%s%s%s%sd",
             MESON_BUILD_ROOT OGS_DIR_SEPARATOR_S "src" OGS_DIR_SEPARATOR_S,
             name, OGS_DIR_SEPARATOR_S "open5gs-", name);
     commandLine[0] = command;
 
-    thread_data.commandLine = commandLine;
-    thread_data.nf_name = name;
-    thread_data.index = index;
-
-    child = ogs_thread_create(child_main, &thread_data);
-
+    ogs_assert(ogs_proc_create(commandLine,
+                ogs_proc_option_combined_stdout_stderr |
+                ogs_proc_option_inherit_environment,
+                current) == OGS_OK);
+    process_num++;
+    child = ogs_thread_create(child_main, current);
+    ogs_assert(child);
+    /* Preserve the existing stagger for NF startup, not for ownership. */
     ogs_msleep(50);
-
     return child;
 }
 
