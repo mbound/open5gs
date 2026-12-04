@@ -107,10 +107,30 @@ static void reject_target(mme_ue_t *ue, uint8_t cause)
                 OGS_GTP2_FORWARD_RELOCATION_RESPONSE_TYPE, cause);
 }
 
+/* The relocation cancel response acknowledges target resource release,
+ * not simply receipt of the request. Keep the independent transaction
+ * until SGW rollback has completed or timed out. */
+static void respond_cancel(mme_ue_t *ue, uint8_t cause)
+{
+    ogs_gtp_xact_t *xact;
+    if (ue->s10.cancel_xact_id == OGS_INVALID_POOL_ID)
+        return;
+    xact = ogs_gtp_xact_find_by_id(ue->s10.cancel_xact_id);
+    ue->s10.cancel_xact_id = OGS_INVALID_POOL_ID;
+    if (xact && xact->gnode == ue->s10.peer &&
+            xact->xid == ue->s10.cancel_xid &&
+            xact->org == OGS_GTP_REMOTE_ORIGINATOR &&
+            xact->seq[0].type == OGS_GTP2_RELOCATION_CANCEL_REQUEST_TYPE &&
+            xact->step == 1)
+        ogs_gtp2_send_error_message(xact, ue->s10.remote_teid,
+                OGS_GTP2_RELOCATION_CANCEL_RESPONSE_TYPE, cause);
+}
+
 static void finish_rollback(mme_ue_t *ue)
 {
     enb_ue_t *ran = enb_ue_find_by_id(ue->enb_ue_id);
     ue->s10.state = MME_S10_TARGET_ROLLED_BACK;
+    respond_cancel(ue, OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
     if (ran && ran->enb_ue_s1ap_id != INVALID_UE_S1AP_ID) {
         /* Local UE teardown only after target SGW deletion is confirmed. */
         if (s1ap_send_ue_context_release_command(ran,
@@ -163,6 +183,7 @@ void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause)
         /* A lost CSR response may mean the SGW allocated resources.
          * Retain the context and quarantine the IMSI rather than guessing. */
         ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+        respond_cancel(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
         ogs_error("S10 target preparation outcome unknown; IMSI quarantined");
         return;
     }
@@ -186,6 +207,7 @@ void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause)
 uncertain:
     ue->s10.state = MME_S10_TARGET_UNCERTAIN;
     ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
+    respond_cancel(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
     ogs_error("S10 scoped rollback not confirmed; retaining target context");
 }
 
@@ -197,6 +219,7 @@ static void target_timeout(ogs_gtp_xact_t *xact, void *data)
     ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
     reject_target(ue, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
     ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+    respond_cancel(ue, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
     ogs_error("S10 target S11 timeout; retained provisional context");
 }
 
@@ -413,6 +436,7 @@ void mme_s10_target_rollback_response(ogs_gtp_xact_t *xact,
         finish_rollback(ue);
     } else {
         ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+        respond_cancel(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
         ogs_error("S10 target rollback rejected; retaining provisional UE");
     }
 }
@@ -724,9 +748,8 @@ static bool target_cancel(ogs_gtp_xact_t *xact, ogs_gtp2_message_t *message)
             !imsi->presence || !imsi->data || imsi->len != ue->imsi_len ||
             memcmp(imsi->data, ue->imsi, imsi->len))
         return false;
-    ogs_gtp2_send_error_message(xact, ue->s10.remote_teid,
-            OGS_GTP2_RELOCATION_CANCEL_RESPONSE_TYPE,
-            OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
+    ue->s10.cancel_xact_id = xact->id;
+    ue->s10.cancel_xid = xact->xid;
     mme_s10_target_abort(ue, OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
     return true;
 }
