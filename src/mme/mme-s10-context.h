@@ -11,7 +11,7 @@
  * The GTPv2 TLV header is supplied by lib/gtp; these functions deal
  * strictly with the IE value. This restricted S10 profile carries the
  * CURRENT native EPS security context only, without authentication
- * quadruplets/quintuplets, old EPS context or optional AMBR information.
+ * quadruplets/quintuplets, old EPS context; supports optional UE AMBR.
  */
 #define MME_S10_MM_CONTEXT_MAX_LEN 256
 
@@ -56,6 +56,14 @@ int mme_s10_decode_ipv4_pdn(
 
 int mme_s10_validate_ipv4_pdn(
         const ogs_gtp2_tlv_pdn_connection_t *pdn);
+
+/* Source MME generates the next NH/NCC pair once per new S1 relocation. */
+int mme_s10_advance_next_hop(mme_ue_t *ue);
+
+/* Install an already established default PDN in a fresh target UE.
+ * No gateway selection, NAS activation or peer signalling is performed. */
+mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
+        const mme_s10_pdn_snapshot_t *pdn);
 
 int mme_s10_mm_context_encode(
         const mme_ue_t *ue, uint8_t *buffer, size_t capacity, size_t *written);
