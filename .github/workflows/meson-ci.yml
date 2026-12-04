@@ -51,11 +51,34 @@ jobs:
           sudo ifconfig lo0 alias 127.0.0.21 netmask 255.255.255.255
           sudo ifconfig lo0 alias 127.0.0.50 netmask 255.255.255.255
           sudo ifconfig lo0 alias 127.0.0.200 netmask 255.255.255.255
-          sudo ifconfig lo0 alias 127.0.1.10 netmask 255.255.255.255
     - name: Install the dependencies for building the source code.
       run: brew install mongo-c-driver libidn libgcrypt gnutls openssl libmicrohttpd nghttp2 bison libusrsctp libtins talloc meson
     - name: Check out repository code
-      uses: actions/checkout@main
+      uses: actions/checkout@v4
+    - name: Configure inter-PLMN test hostnames
+      run: |
+          sudo tee -a /etc/hosts < configs/inter-plmn-hr-n2-hosts.txt >/dev/null
+          python3 - <<'PY'
+          import re
+          import socket
+          import subprocess
+          import sys
+          from pathlib import Path
+          hosts = Path("configs/inter-plmn-hr-n2-hosts.txt").read_text()
+          config = Path("configs/inter-plmn-hr-n2.yaml.in").read_text()
+          addresses = sorted(set(re.findall(r"127\.0\.[12]\.\d+", hosts + config)))
+          if sys.platform == "darwin":
+              for address in addresses:
+                  subprocess.run(["sudo", "ifconfig", "lo0", "alias",
+                                  address, "netmask", "255.255.255.255"], check=True)
+          for line in hosts.splitlines():
+              if not line.strip() or line.lstrip().startswith("#"):
+                  continue
+              ip, name = line.split()[:2]
+              actual = {entry[4][0] for entry in socket.getaddrinfo(name, None, socket.AF_INET)}
+              if actual != {ip}:
+                  raise RuntimeError(f"{name}: expected {ip}, got {actual}")
+          PY
     - name: Setup Meson Build
       run: |
           brew_prefix="$(brew --prefix)"
@@ -70,7 +93,7 @@ jobs:
     - name : Build Open5GS
       run: ninja -C build
     - name: Test Open5GS
-      run: sudo meson test -C build -v -t 3
+      run: sudo meson test -C build --no-rebuild --num-processes 1 -v -t 10 --wrapper "python3 $PWD/tests/ci-isolate.py"
 
   ubuntu-latest:
     name: Build and Test on Ubuntu Latest
@@ -92,7 +115,31 @@ jobs:
           sudo apt update
           sudo apt install python3-pip python3-setuptools python3-wheel ninja-build build-essential flex bison git libsctp-dev libgnutls28-dev libgcrypt-dev libssl-dev libidn11-dev libmongoc-dev libbson-dev libyaml-dev libnghttp2-dev libmicrohttpd-dev libcurl4-gnutls-dev libnghttp2-dev libtins-dev libtalloc-dev libc-ares-dev meson
     - name: Check out repository code
-      uses: actions/checkout@main
+      uses: actions/checkout@v4
+    - name: Configure inter-PLMN test hostnames
+      run: |
+          sudo tee -a /etc/hosts < configs/inter-plmn-hr-n2-hosts.txt >/dev/null
+          python3 - <<'PY'
+          import re
+          import socket
+          import subprocess
+          import sys
+          from pathlib import Path
+          hosts = Path("configs/inter-plmn-hr-n2-hosts.txt").read_text()
+          config = Path("configs/inter-plmn-hr-n2.yaml.in").read_text()
+          addresses = sorted(set(re.findall(r"127\.0\.[12]\.\d+", hosts + config)))
+          if sys.platform == "darwin":
+              for address in addresses:
+                  subprocess.run(["sudo", "ifconfig", "lo0", "alias",
+                                  address, "netmask", "255.255.255.255"], check=True)
+          for line in hosts.splitlines():
+              if not line.strip() or line.lstrip().startswith("#"):
+                  continue
+              ip, name = line.split()[:2]
+              actual = {entry[4][0] for entry in socket.getaddrinfo(name, None, socket.AF_INET)}
+              if actual != {ip}:
+                  raise RuntimeError(f"{name}: expected {ip}, got {actual}")
+          PY
     - name: Setup Meson Build
       run: meson setup build
       env:
@@ -100,4 +147,4 @@ jobs:
     - name : Build Open5GS
       run: ninja -C build
     - name: Test Open5GS
-      run: meson test -C build -v -t 3
+      run: meson test -C build --no-rebuild --num-processes 1 -v -t 10 --wrapper "python3 $PWD/tests/ci-isolate.py"
