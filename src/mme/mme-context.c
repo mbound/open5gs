@@ -841,6 +841,7 @@ int mme_context_parse_config(void)
                                         ogs_eps_tai_t tai[OGS_MAX_NUM_OF_TAI];
                                         int num_of_tai = 0, j;
                                         bool prepare_only = false, experimental_handover = false;
+                                        bool equivalent_plmn = false;
                                         int num_imsi = 0;
                                         char imsi[MME_S10_MAX_AUTHORIZED_IMSI][OGS_MAX_IMSI_BCD_LEN + 1] = {{0}};
                                         char apn[OGS_MAX_APN_LEN + 1] = {0};
@@ -924,6 +925,11 @@ int mme_context_parse_config(void)
                                                 if (!v || (strcmp(v, "true") && strcmp(v, "false")))
                                                     return OGS_ERROR;
                                                 experimental_handover = !strcmp(v, "true");
+                                            } else if (!strcmp(key, "equivalent_plmn")) {
+                                                const char *v = ogs_yaml_iter_value(&peer_iter);
+                                                if (!v || (strcmp(v, "true") && strcmp(v, "false")))
+                                                    return OGS_ERROR;
+                                                equivalent_plmn = !strcmp(v, "true");
                                             } else if (!strcmp(key, "authorized_imsi")) {
                                                 ogs_yaml_iter_t values;
                                                 ogs_yaml_iter_recurse(&peer_iter, &values);
@@ -1014,6 +1020,11 @@ int mme_context_parse_config(void)
                                                 ogs_warn("Unknown S10 peer key '%s'", key);
                                         }
 
+                                        if (equivalent_plmn &&
+                                                (!experimental_handover || prepare_only)) {
+                                            ogs_error("S10 equivalent_plmn requires enabled positive handover");
+                                            return OGS_ERROR;
+                                        }
                                         if ((prepare_only || experimental_handover) &&
                                                 (!num_imsi || !apn[0] || !num_of_tai)) {
                                             ogs_error("Enabled S10 peer requires explicit authorized_imsi, authorized_apn and tai");
@@ -1043,6 +1054,7 @@ int mme_context_parse_config(void)
                                             peer->num_of_tai = num_of_tai;
                                             peer->prepare_only = prepare_only;
                                             peer->experimental_handover = experimental_handover && !prepare_only;
+                                            peer->equivalent_plmn = equivalent_plmn;
                                             peer->num_authorized_imsi = num_imsi;
                                             memcpy(peer->authorized_imsi, imsi, sizeof(imsi));
                                             memcpy(peer->authorized_apn, apn, sizeof(apn));
