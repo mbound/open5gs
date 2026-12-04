@@ -67,3 +67,13 @@ testapp_transfer_error_exe = executable('transfer-error',
 
 test('transfer', testapp_transfer_exe, is_parallel : false, suite: ['transfer', '5gc'])
 test('transfer-error', testapp_transfer_error_exe, is_parallel : false, suite: ['transfer', '5gc'])
+
+# Standalone S10 integration driver. The Linux CI supervisor starts two
+# real EPCs with disposable configuration/DB and captures the wire trace.
+# Not part of default meson test: requires a dedicated local TUN topology.
+if host_machine.system() == 'linux'
+    executable('inter-plmn-s10',
+        sources : files('inter-plmn-s10-test.c'),
+        c_args : testunit_core_cc_flags,
+        dependencies : libtestepc_dep)
+endif
