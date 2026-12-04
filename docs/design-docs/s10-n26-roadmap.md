@@ -382,6 +382,15 @@ References: TS 23.401 5.5.1.2.2 and TS 29.274 7.2.1, 7.2.2, 7.2.7,
 - https://itecspec.com/3gpp/29.274/s/7.2.1
 - https://itecspec.com/3gpp/29.274/s/7.2.7
 
+#### Hosted CI and target-context checkpoint (3 December 2026)
+
+- Lean GitHub Actions run [47245100528](https://github.com/mbound/open5gs/actions/runs/47245100528) compiled the EPC and passed all four unit suites at `490265d`, including the SGW staging/activation code and exact EBI allocator. This is a compile/unit gate only, not an end-to-end mobility test.
+- Corrected EPS MM Context DRXI-dependent encoding, added used UE-AMBR, and implemented source NH/NCC advance. Added tests for DRXI and NCC wrap.
+- Target-side allocation helper creates an isolated S1/MME/SGW context, validates TBCD IMSI and target eNB/TAI, rejects duplicate IMSI owners including unpublished provisional contexts, imports the EPS security and existing IPv4 PDN, and reserves the transferred EBI. Unstaged allocation can be discarded without touching the source PDN.
+- Added preparation-only S11 response validation (exact EBI, accepted causes, new SGW endpoints, no replacement PAA or PGW), plus positive S10 Forward Relocation Response encoder/decoder for the no-forwarding profile and negative regression cases.
+- These new helpers are **not wired into live positive handover**. Do not enable success before transaction ownership, admission, timers, rollback, completion and source retirement are implemented. Subscriber authorization is a prerequisite, not implied by target allocation. IMSI publication remains deferred.
+- Latest code checkpoint before this documentation edit: `b2b5867`. Hosted CI for this revision has not yet been confirmed successful; earlier runs were superseded by subsequent commits. The independent full Meson workflow has unresolved failures and is not a passing regression gate.
+
 #### Mandatory target-MME procedure
 
 1. Authorize the source peer and verify the target PLMN/TAI before
@@ -419,11 +428,11 @@ References: TS 23.401 5.5.1.2.2 and TS 29.274 7.2.1, 7.2.2, 7.2.7,
 | Module | Required change | Status |
 | --- | --- | --- |
 | `src/mme/mme-s10-handler.[ch]` | Replace rejection-only flow with source/target Forward Relocation, Complete and Cancel handlers | Preflight and negative responses implemented; positive handlers pending |
-| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | FR and S11 preparation body builders; positive response/complete/cancel pending |
-| `src/mme/mme-context.[ch]` | Add bounded per-UE S10 relocation context and TEID ownership/lookup | Not implemented |
+| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | FR request/response and S11 preparation codecs; live dispatch, complete/cancel pending |
+| `src/mme/mme-context.[ch]` | Add bounded per-UE S10 relocation context and TEID ownership/lookup | Provisional allocation and exact EBI import helpers; persistent transaction state/lookup pending |
 | `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Remote dispatch and PLMN/TAI collision guard implemented; outcomes pending |
 | `src/mme/s1ap-build.c` | Adapt Handover Request/Command builders for a target MME UE context and imported eNB information | Not implemented |
-| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Preparation CSR builder in mme-s10-build; live transaction and activation pending |
+| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Preparation CSR builder and response validator in mme-s10-build; live transaction and activation pending |
 | `src/sgwc`, `src/smf`, `src/sgwu`, `src/upf` | Support required inter-SGW relocation and home-routed P-GW continuity | SGW-C two-phase preparation/activation code committed; PGW atomicity, recovery and validation pending |
 | `tests/handover` and `tests/transfer` | Two-MME/eNB integration tests with two PLMNs and a home P-GW | Not created |
 
