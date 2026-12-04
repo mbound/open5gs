@@ -125,6 +125,10 @@ jobs:
           sudo ip addr add 10.45.0.1/16 dev ogstun
           sudo ip addr add 2001:db8:cafe::1/48 dev ogstun
           sudo ip link set ogstun up
+          # The visited UPF has its own TUN interface in inter-plmn-hr-n2.yaml.
+          sudo ip tuntap add name ogstun2 mode tun
+          sudo ip addr add 10.46.0.1/16 dev ogstun2
+          sudo ip link set ogstun2 up
     - name: Install the dependencies for building the source code.
       run: |
           sudo apt update
