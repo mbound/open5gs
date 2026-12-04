@@ -442,6 +442,11 @@ int mme_gtp_send_delete_session_request(
     mme_ue = mme_ue_find_by_id(sess->mme_ue_id);
     ogs_assert(mme_ue);
     ogs_assert(sgw_ue);
+    if (mme_ue->s10.state != MME_S10_TARGET_NONE ||
+            mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+        ogs_warn("S10 owns session deletion; suppressing generic delete");
+        return OGS_ERROR;
+    }
 
     memset(&h, 0, sizeof(ogs_gtp2_header_t));
     h.type = OGS_GTP2_DELETE_SESSION_REQUEST_TYPE;
@@ -484,6 +489,11 @@ void mme_gtp_send_delete_all_sessions(
     sgw_ue = sgw_ue_find_by_id(mme_ue->sgw_ue_id);
     ogs_assert(sgw_ue);
     ogs_assert(action);
+    if (mme_ue->s10.state != MME_S10_TARGET_NONE ||
+            mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+        ogs_warn("S10 owns session cleanup; suppressing generic delete-all");
+        return;
+    }
 
     ogs_list_for_each_safe(&mme_ue->sess_list, next_sess, sess) {
         if (MME_HAVE_SGW_S1U_PATH(sess)) {
@@ -712,6 +722,14 @@ void mme_gtp_send_release_all_ue_in_enb(mme_enb_t *enb, int action)
     ogs_list_for_each_safe(&enb->enb_ue_list, next, enb_ue) {
         mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
 
+        if (mme_ue && mme_ue->s10_source.state != MME_S10_SOURCE_NONE) {
+            enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+            enb_ue_remove(enb_ue);
+            if (!SESSION_CONTEXT_IS_AVAILABLE(mme_ue) &&
+                    mme_ue->s10_source.state == MME_S10_SOURCE_DELETE_PENDING)
+                mme_ue_remove(mme_ue);
+            continue;
+        }
         if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
             enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
             enb_ue_remove(enb_ue);
