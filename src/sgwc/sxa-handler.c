@@ -1684,11 +1684,21 @@ void sgwc_sxa_handle_session_deletion_response(
 
     if (gtp_message->h.type == OGS_GTP2_DELETE_SESSION_REQUEST_TYPE) {
         /*
-         * X2-based Handover with SGW change
-         * 1. MME sends Delete Session Request to SGW-C
-         * 2. SGW-C sends Delete Session Response to MME.
+         * Local-only SGW deletion (S1/X2 relocation or orphan cleanup).
+         * A request and response occupy different members of the GTP
+         * message union. Retagging the request as a response aliases
+         * unrelated IEs and can omit the mandatory Cause. Build a fresh
+         * cause-only response instead, correlated with the S11 xact.
          */
-        gtp_message->h.type = OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE;
+        if (sess)
+            sgwc_ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+        if (gtp_xact)
+            ogs_gtp_send_error_message(gtp_xact,
+                    sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
+                    OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE, cause_value);
+        if (cause_value == OGS_GTP2_CAUSE_REQUEST_ACCEPTED)
+            goto cleanup;
+        return;
     }
 
     switch (gtp_message->h.type) {
