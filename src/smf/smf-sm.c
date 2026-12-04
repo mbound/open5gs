@@ -165,6 +165,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
             }
 
+            if (sess->sgw_relocation.state != SMF_SGW_RELOCATION_NONE ||
+                    sess->gnode != gtp_xact->gnode) {
+                ogs_gtp2_send_error_message(gtp_xact,
+                        gtp2_sender_f_teid.teid_presence ?
+                            gtp2_sender_f_teid.teid : 0,
+                        OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
+                        OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
+                break;
+            }
             if (gtp2_sender_f_teid.teid_presence == true)
                 sess->sgw_s5c_teid = gtp2_sender_f_teid.teid;
 
@@ -186,6 +195,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             gtp2_sender_f_teid.teid : 0,
                         OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE,
                         OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND);
+                break;
+            }
+            /* An old SGW may omit Sender F-TEID. Its transport peer
+             * must still match the currently committed PDN owner. */
+            if (sess->gnode != gtp_xact->gnode ||
+                    sess->sgw_relocation.state != SMF_SGW_RELOCATION_NONE) {
+                ogs_gtp2_send_error_message(gtp_xact,
+                        gtp2_sender_f_teid.teid_presence ?
+                            gtp2_sender_f_teid.teid : 0,
+                        OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE,
+                        sess->gnode != gtp_xact->gnode ?
+                            OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND :
+                            OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
                 break;
             }
             if (gtp2_sender_f_teid.teid_presence == true) {
