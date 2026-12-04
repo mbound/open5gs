@@ -221,8 +221,16 @@ sgwc_ue_t *sgwc_ue_add_by_message(ogs_gtp2_message_t *message)
         ogs_warn("Rejecting relocation CSR colliding with existing SGW UE");
         return NULL;
     }
-    if (sgwc_ue)
+    if (sgwc_ue) {
+        sgwc_sess_t *sess;
+        ogs_list_for_each(&sgwc_ue->sess_list, sess) {
+            if (sess->s1_relocation != SGWC_S1_RELOCATION_NONE) {
+                ogs_warn("Rejecting CSR while SGW relocation is unresolved");
+                return NULL;
+            }
+        }
         sgwc_ue_remove(sgwc_ue);
+    }
     sgwc_ue = sgwc_ue_add(req->imsi.data, req->imsi.len);
     if (!sgwc_ue) {
         ogs_error("sgwc_ue_add() failed");
