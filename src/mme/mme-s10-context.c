@@ -560,3 +560,26 @@ mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
      * The relocation state machine, not NAS activation, promotes it. */
     return sess;
 }
+
+int mme_s10_decode_imsi(const uint8_t *imsi, size_t len, char *digits)
+{
+    char out[OGS_MAX_IMSI_BCD_LEN + 1] = {0};
+    size_t n = 0, i;
+    if (!imsi || !digits || !len || len > OGS_MAX_IMSI_LEN)
+        return OGS_ERROR;
+    for (i = 0; i < len; i++) {
+        unsigned lo = imsi[i] & 15, hi = imsi[i] >> 4;
+        if (lo > 9 || n >= OGS_MAX_IMSI_BCD_LEN)
+            return OGS_ERROR;
+        out[n++] = '0' + lo;
+        if (hi == 15 && i == len - 1)
+            break;
+        if (hi > 9 || n >= OGS_MAX_IMSI_BCD_LEN)
+            return OGS_ERROR;
+        out[n++] = '0' + hi;
+    }
+    if (n < 5 || n > 15)
+        return OGS_ERROR;
+    memcpy(digits, out, n + 1);
+    return OGS_OK;
+}
