@@ -11,6 +11,9 @@
  */
 #define S10_EPS_SECURITY_MODE 4
 #define S10_MM_NHI 0x10
+#define S10_MM_DRXI 0x08
+#define S10_MM_UAMBRI 0x02
+#define S10_MM_SAMBRI 0x80
 #define S10_MM_KSI_MASK 0x07
 #define S10_MM_ENSCT_NATIVE 0x01
 #define S10_MM_NAS_COUNT_MAX 0xffffffU
@@ -99,7 +102,8 @@ int mme_s10_mm_context_encode(
         const mme_ue_t *ue, uint8_t *buffer, size_t capacity, size_t *written)
 {
     s10_cursor_t c = {buffer, capacity, 0};
-    uint8_t ksi, enc, integ, ue_len, ms_len;
+    uint8_t ksi, enc, integ, ue_len, ms_len, flags = 0;
+    uint32_t ambr_ul = 0, ambr_dl = 0;
 
     if (!ue || !buffer || !written || capacity > MME_S10_MM_CONTEXT_MAX_LEN)
         return OGS_ERROR;
@@ -122,19 +126,30 @@ int mme_s10_mm_context_encode(
         ms_len > sizeof(ue->ms_network_capability) - 1)
         return OGS_ERROR;
 
+    if (ue->ambr.uplink || ue->ambr.downlink) {
+        if (!ue->ambr.uplink || !ue->ambr.downlink ||
+                ue->ambr.uplink / 1000 > UINT32_MAX ||
+                ue->ambr.downlink / 1000 > UINT32_MAX)
+            return OGS_ERROR;
+        flags |= S10_MM_UAMBRI;
+        ambr_ul = htobe32(ue->ambr.uplink / 1000);
+        ambr_dl = htobe32(ue->ambr.downlink / 1000);
+    }
+
     /* Octets 5-7: EPS mode, next hop, native eKSI and active algorithms. */
     if (!put_u8(&c, (S10_EPS_SECURITY_MODE << 5) | S10_MM_NHI |
                     (ksi & S10_MM_KSI_MASK)) ||
-        !put_u8(&c, 0) /* zero vectors, no prior key, no AMBR */ ||
+        !put_u8(&c, flags) /* zero vectors, no old EPS context */ ||
         !put_u8(&c, ((integ & 7) << 4) | (enc & 15)) ||
         !put_count24(&c, ue->dl_count) ||
         !put_count24(&c, ue->ul_count.i32) ||
         !put_bytes(&c, ue->kasme, S10_MM_KASME_LEN) ||
-        /* TS 29.274 §8.38 Figure 8.38-5: DRX parameter, two octets
-         * after KASME and before NH, even when DRX is unsupported. */
-        !put_u8(&c, 0) || !put_u8(&c, 0) ||
+        /* DRXI=0: omit DRX octets. NH follows KASME directly. */
         !put_bytes(&c, ue->nh, S10_MM_NH_LEN) ||
         !put_u8(&c, ue->nhcc & 7) ||
+        ((flags & S10_MM_UAMBRI) &&
+            (!put_bytes(&c, &ambr_ul, sizeof(ambr_ul)) ||
+             !put_bytes(&c, &ambr_dl, sizeof(ambr_dl)))) ||
         !put_capability(&c, ((const uint8_t *)&ue->ue_network_capability) + 1,
                 sizeof(ue->ue_network_capability) - 1, ue_len) ||
         !put_capability(&c, ((const uint8_t *)&ue->ms_network_capability) + 1,
@@ -164,7 +179,8 @@ int mme_s10_mm_context_decode(
         mme_ue_t *ue, const uint8_t *buffer, size_t length)
 {
     s10_cursor_t c = {(uint8_t *)buffer, length, 0};
-    uint8_t mode_ksi, flags, algo, nhi_ncc, len, ensct;
+    uint8_t mode_ksi, flags, algo, nhi_ncc, len, ensct, drx[2];
+    uint32_t ambr_ul = 0, ambr_dl = 0;
     uint8_t kasme[S10_MM_KASME_LEN], nh[S10_MM_NH_LEN];
     ogs_nas_ue_network_capability_t ue_cap = {0};
     ogs_nas_ms_network_capability_t ms_cap = {0};
@@ -176,18 +192,27 @@ int mme_s10_mm_context_decode(
     if (!get_u8(&c, &mode_ksi) ||
         (mode_ksi >> 5) != S10_EPS_SECURITY_MODE ||
         !(mode_ksi & S10_MM_NHI) ||
-        (mode_ksi & 0x08) ||
         (mode_ksi & 7) >= 7 ||
-        !get_u8(&c, &flags) || flags != 0 ||
+        !get_u8(&c, &flags) || (flags & ~S10_MM_UAMBRI) ||
         !get_u8(&c, &algo) || ((algo >> 4) & 7) == 0 ||
         !get_count24(&c, &dl_count) ||
         !get_count24(&c, &ul_count) ||
         !get_bytes(&c, kasme, sizeof(kasme)) ||
-        !get_u8(&c, &flags) || flags != 0 ||
-        !get_u8(&c, &flags) || flags != 0 ||
+        ((mode_ksi & S10_MM_DRXI) && !get_bytes(&c, drx, sizeof(drx))) ||
         !get_bytes(&c, nh, sizeof(nh)) ||
-        !get_u8(&c, &nhi_ncc) || (nhi_ncc & ~7) ||
-        !get_capability(&c, ((uint8_t *)&ue_cap)+1,
+        !get_u8(&c, &nhi_ncc) || (nhi_ncc & ~7))
+        return OGS_ERROR;
+
+    /* Figure 8.38-5: subscribed AMBR precedes used AMBR, if present. */
+    if ((algo & S10_MM_SAMBRI) &&
+            (!get_bytes(&c, &ambr_ul, sizeof(ambr_ul)) ||
+             !get_bytes(&c, &ambr_dl, sizeof(ambr_dl))))
+        return OGS_ERROR;
+    if ((flags & S10_MM_UAMBRI) &&
+            (!get_bytes(&c, &ambr_ul, sizeof(ambr_ul)) ||
+             !get_bytes(&c, &ambr_dl, sizeof(ambr_dl))))
+        return OGS_ERROR;
+    if (!get_capability(&c, ((uint8_t *)&ue_cap)+1,
                 sizeof(ue_cap)-1, &ue_cap.length) ||
         ue_cap.length < 2 ||
         !get_capability(&c, ((uint8_t *)&ms_cap)+1,
@@ -222,6 +247,8 @@ int mme_s10_mm_context_decode(
     ue->nas_eps.mme.ksi = mode_ksi & S10_MM_KSI_MASK;
     ue->nas_eps.mme.tsc = 0;
     ue->selected_int_algorithm = (algo >> 4) & 7;
+    ue->ambr.uplink = (uint64_t)be32toh(ambr_ul) * 1000;
+    ue->ambr.downlink = (uint64_t)be32toh(ambr_dl) * 1000;
     ue->selected_enc_algorithm = algo & 15;
     ue->dl_count = dl_count;
     ue->ul_count.i32 = ul_count;
