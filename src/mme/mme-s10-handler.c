@@ -208,12 +208,19 @@ static bool trusted_preparation_peer(ogs_gtp_node_t *gnode,
     ogs_ip_t ip = {0}, remote = {0};
     ogs_nas_plmn_id_t nas;
     ogs_plmn_id_t plmn;
+    mme_s10_pdn_snapshot_t pdn;
+    char imsi[OGS_MAX_IMSI_BCD_LEN + 1];
     int i;
     if (!peer || &peer->gnode != gnode || (!peer->prepare_only && !peer->experimental_handover) ||
             !req->serving_network.presence || !req->serving_network.data ||
             req->serving_network.len != OGS_PLMN_ID_LEN ||
             !req->sender_s_f_teid_for_control_plane.data ||
             req->sender_s_f_teid_for_control_plane.len != OGS_GTP2_F_TEID_IPV4_LEN)
+        return false;
+    if (mme_s10_decode_imsi(req->imsi.data, req->imsi.len, imsi) != OGS_OK ||
+            mme_s10_decode_ipv4_pdn(
+                &req->mme_sgsn_amf_ue_eps_pdn_connections[0], &pdn) != OGS_OK ||
+            !mme_s10_peer_authorizes(peer, imsi, pdn.apn))
         return false;
     memcpy(&f, req->sender_s_f_teid_for_control_plane.data,
             req->sender_s_f_teid_for_control_plane.len);
