@@ -32,6 +32,7 @@
 #include "mme-gtp-path.h"
 #include "mme-s11-handler.h"
 #include "mme-s10-handler.h"
+#include "mme-s10-source.h"
 #include "mme-fd-path.h"
 #include "mme-s6a-handler.h"
 #include "mme-s13-handler.h"
@@ -944,13 +945,18 @@ cleanup:
             break;
         case OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE:
             if (!gtp_message.h.teid_presence) ogs_error("No TEID");
-            mme_s11_handle_modify_bearer_response(
-                xact, mme_ue, &gtp_message.modify_bearer_response);
+            if (xact->modify_action == OGS_GTP_MODIFY_IN_S1_RELOCATION)
+                mme_s10_target_activation_response(xact, &gtp_message);
+            else
+                mme_s11_handle_modify_bearer_response(
+                    xact, mme_ue, &gtp_message.modify_bearer_response);
             break;
         case OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE:
             if (!gtp_message.h.teid_presence) ogs_error("No TEID");
             if (xact->delete_action == OGS_GTP_DELETE_IN_S10_ROLLBACK)
                 mme_s10_target_rollback_response(xact, &gtp_message);
+            else if (xact->delete_action == OGS_GTP_DELETE_IN_S10_SOURCE_RETIREMENT)
+                mme_s10_source_retirement_response(xact, &gtp_message);
             else
                 mme_s11_handle_delete_session_response(
                     xact, mme_ue, &gtp_message.delete_session_response);
@@ -1015,6 +1021,8 @@ cleanup:
 
         switch (e->timer_id) {
         case MME_TIMER_S11_HOLDING:
+            if (mme_s10_source_holding_expire(mme_ue))
+                break;
 
             GTP_COUNTER_CLEAR(mme_ue,
                     GTP_COUNTER_DELETE_SESSION_BY_PATH_SWITCH);
