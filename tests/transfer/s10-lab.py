@@ -60,8 +60,8 @@ def configure(build, out, mode):
         config["mme"]["gtpc"]["client"]["mme"] = [{
             "address": remote,
             "prepare_only": mode == "prepare",
-            "experimental_handover": mode == "positive",
-            "equivalent_plmn": mode == "positive",
+            "experimental_handover": mode != "prepare",
+            "equivalent_plmn": mode != "prepare",
             "authorized_imsi": [IMSI],
             "authorized_apn": "internet",
             "tai": [{"plmn_id": {"mcc": 999, "mnc": mnc}, "tac": tac}],
@@ -177,7 +177,7 @@ def check_wire(path, mode):
     # No fresh PDN at PGW from the visited SGW.
     if any(a == B_SGW and b == PGW and t == 32 for a, b, t, _ in packets):
         raise RuntimeError("visited SGW created a replacement home PDN")
-    if mode == "prepare":
+    if mode != "positive":
         require(B_MME, B_SGW, 36)
         require(B_SGW, B_MME, 37)
         if any(a == B_SGW and b == PGW and t == 34 for a, b, t, _ in packets):
@@ -214,7 +214,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--mode", choices=("prepare", "positive"), required=True)
+    parser.add_argument("--mode", choices=("prepare", "reject", "positive"), required=True)
     args = parser.parse_args()
     build, out = args.build.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -236,6 +236,7 @@ def main():
         time.sleep(7)
         lab.check()
         env = dict(os.environ, S10_PREPARE_ONLY="1" if args.mode == "prepare" else "0",
+                   S10_REJECT_TARGET="1" if args.mode == "reject" else "0",
                    TEST_GNB1_ADDR="127.0.3.2", TEST_GNB2_ADDR="127.0.3.3")
         with (out / "driver.log").open("w") as log:
             driver = subprocess.Popen([str(build / "tests/transfer/inter-plmn-s10"),
@@ -250,6 +251,10 @@ def main():
             time.sleep(0.25)
         if driver.returncode:
             raise RuntimeError(f"S10 driver failed: {driver.returncode}")
+        lab.check(exclude=("driver",))
+        # Allow asynchronous target rollback response/source release to
+        # reach the capture before stopping; wire checks remain mandatory.
+        time.sleep(0.5)
         lab.check(exclude=("driver",))
         lab.stop(capture)
         capture = None
