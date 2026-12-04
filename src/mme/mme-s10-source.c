@@ -174,11 +174,9 @@ void mme_s10_handle_forward_relocation_response(
 
     if (rv == OGS_OK && can_command) {
         sgw_ue_t *sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
-        OCTET_STRING_t container = {0};
-        if (sgw) {
-            container.buf = admission.container;
-            container.size = admission.container_len;
-            OGS_ASN_STORE_DATA(&ue->container, &container);
+        if (sgw && OCTET_STRING_fromBuf(&ue->container,
+                    (const char *)admission.container,
+                    admission.container_len) == 0) {
             source->handover_type = S1AP_HandoverType_intralte;
             ue->s10_source.peer = gnode;
             ue->s10_source.remote_teid = admission.remote_teid;
