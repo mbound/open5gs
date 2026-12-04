@@ -20,6 +20,7 @@
 #include <yaml.h>
 
 #include "context.h"
+#include "s1-relocation.h"
 
 static sgwc_context_t self;
 
@@ -169,6 +170,9 @@ sgwc_ue_t *sgwc_ue_add_by_message(ogs_gtp2_message_t *message)
     ogs_assert(message);
 
     req = &message->create_session_request;
+    if (sgwc_s1_relocation_requested(req) &&
+            !sgwc_s1_preparation_valid(message))
+        return NULL;
     if (req->imsi.presence == 0) {
         ogs_error("No IMSI");
         return NULL;
@@ -211,8 +215,7 @@ sgwc_ue_t *sgwc_ue_add_by_message(ogs_gtp2_message_t *message)
      */
     sgwc_ue = sgwc_ue_find_by_imsi(req->imsi.data, req->imsi.len);
     if (sgwc_ue && !ogs_list_empty(&sgwc_ue->sess_list) &&
-            req->bearer_contexts_to_be_created[0].
-            s5_s8_u_pgw_f_teid.presence) {
+            sgwc_s1_relocation_requested(req)) {
         /* A relocation must not destroy a live UE on the same SGW.
          * The initial inter-PLMN profile uses distinct source/target SGWs. */
         ogs_warn("Rejecting relocation CSR colliding with existing SGW UE");
