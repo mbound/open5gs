@@ -4,6 +4,7 @@
  */
 #include "mme-s10-source.h"
 #include "s1ap-path.h"
+#include "mme-s11-build.h"
 
 static void source_timeout(ogs_gtp_xact_t *xact, void *data)
 {
@@ -49,7 +50,8 @@ int mme_s10_start_forward_relocation(
     if (!peer)
         return OGS_ERROR;
     ue = mme_ue_find_by_id(source_ue->mme_ue_id);
-    if (!ue || !ENB_UE_IS_SERVING(ue, source_ue) ||
+    if (!ue || ue->s10_source.state != MME_S10_SOURCE_NONE ||
+            !ENB_UE_IS_SERVING(ue, source_ue) ||
             !SECURITY_CONTEXT_IS_VALID(ue) ||
             !SESSION_CONTEXT_IS_AVAILABLE(ue) ||
             !ACTIVE_EPS_BEARERS_IS_AVAIABLE(ue))
@@ -113,6 +115,12 @@ void mme_s10_handle_forward_relocation_response(
     ogs_gtp_xact_t *xact = NULL;
     enb_ue_t *source = NULL;
     uint8_t cause = 0;
+    mme_ue_t *ue = NULL;
+    mme_sess_t *sess = NULL;
+    mme_bearer_t *bearer = NULL;
+    mme_s10_peer_t *peer = NULL;
+    mme_s10_admission_t admission;
+    bool can_command = false;
     int rv;
 
     ogs_assert(gnode);
@@ -143,19 +151,243 @@ void mme_s10_handle_forward_relocation_response(
         ogs_warn("S10 accepted relocation with mismatched local TEID");
         cause = 0;
     }
+    ue = mme_ue_find_by_id(source->mme_ue_id);
+    peer = mme_s10_peer_find_by_addr(&gnode->addr);
+    sess = ue ? mme_sess_first(ue) : NULL;
+    bearer = sess ? mme_default_bearer_in_sess(sess) : NULL;
+    if (cause == OGS_GTP2_CAUSE_REQUEST_ACCEPTED && ue && peer &&
+            &peer->gnode == gnode && peer->experimental_handover &&
+            bearer && ENB_UE_IS_SERVING(ue, source) &&
+            mme_s10_decode_forward_relocation_response(
+                &message->forward_relocation_response, bearer->ebi,
+                &admission) == OGS_OK) {
+        ogs_ip_t remote = {0};
+        can_command = ogs_sockaddr_to_ip(&gnode->addr, NULL, &remote) == OGS_OK &&
+            remote.ipv4 && remote.addr == admission.remote_ip.addr;
+    }
     source->s10_xact_id = OGS_INVALID_POOL_ID;
     rv = ogs_gtp_xact_commit(xact);
     if (rv != OGS_OK)
         ogs_warn("S10 response transaction commit failed");
 
-    /* This phase does not yet implement target-MME S1AP admission and
-     * SGW relocation. An accepted response must still fail closed instead
-     * of prematurely issuing S1AP Handover Command and dropping PDN. */
-    ogs_warn("S10 relocation response cause=%u; full HO not enabled",
+    if (rv == OGS_OK && can_command) {
+        sgw_ue_t *sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+        OCTET_STRING_t container = {0};
+        if (sgw) {
+            container.buf = admission.container;
+            container.size = admission.container_len;
+            OGS_ASN_STORE_DATA(&ue->container, &container);
+            source->handover_type = S1AP_HandoverType_intralte;
+            ue->s10_source.peer = gnode;
+            ue->s10_source.remote_teid = admission.remote_teid;
+            ue->s10_source.state = MME_S10_SOURCE_COMMAND_SENT;
+            if (s1ap_send_handover_command(source) == OGS_OK) {
+                ogs_timer_start(sgw->t_s11_holding, ogs_time_from_sec(15));
+                return;
+            }
+            ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+        }
+    }
+    ogs_warn("S10 relocation response cause=%u; preparation rejected",
             cause);
     rv = s1ap_send_handover_preparation_failure(source,
             S1AP_Cause_PR_radioNetwork,
             S1AP_CauseRadioNetwork_ho_failure_in_target_EPC_eNB_or_target_system);
     if (rv != OGS_OK)
         ogs_error("Cannot report S10 handover preparation failure");
+}
+
+
+static mme_ue_t *source_for_xact(ogs_gtp_xact_t *xact)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    if (!ue || ue->s10_source.xact_id != xact->id)
+        return NULL;
+    return ue;
+}
+
+static void retirement_timeout(ogs_gtp_xact_t *xact, void *data)
+{
+    mme_ue_t *ue = source_for_xact(xact);
+    if (!ue)
+        return;
+    ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+    ue->s10_source.xact_id = OGS_INVALID_POOL_ID;
+    ogs_error("S10 source retirement outcome unknown; not deleting home PDN");
+}
+
+bool mme_s10_source_complete(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(message->h.teid);
+    sgw_ue_t *sgw;
+    if (!ue || ue->s10_source.peer != xact->gnode ||
+            !ue->s10_source.remote_teid ||
+            (ue->s10_source.state != MME_S10_SOURCE_COMMAND_SENT &&
+             ue->s10_source.state != MME_S10_SOURCE_RETIRING &&
+             ue->s10_source.state != MME_S10_SOURCE_DELETE_PENDING))
+        return false;
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    if (!sgw)
+        return false;
+    /* A duplicate with a different sequence number must not restart
+     * the holding timer or initiate a second scoped deletion. */
+    ogs_gtp2_send_error_message(xact, ue->s10_source.remote_teid,
+            OGS_GTP2_FORWARD_RELOCATION_COMPLETE_ACKNOWLEDGE_TYPE,
+            OGS_GTP2_CAUSE_REQUEST_ACCEPTED);
+    if (ue->s10_source.state == MME_S10_SOURCE_COMMAND_SENT) {
+        ue->s10_source.state = MME_S10_SOURCE_RETIRING;
+        ogs_timer_start(sgw->t_s11_holding,
+                ogs_local_conf()->time.handover.duration);
+    }
+    return true;
+}
+
+bool mme_s10_source_holding_expire(mme_ue_t *ue)
+{
+    sgw_ue_t *sgw;
+    mme_sess_t *sess;
+    ogs_gtp2_header_t h = {0};
+    ogs_gtp_xact_t *xact;
+    ogs_pkbuf_t *packet;
+    if (!ue || ue->s10_source.state == MME_S10_SOURCE_NONE)
+        return false;
+    if (ue->s10_source.state == MME_S10_SOURCE_COMMAND_SENT) {
+        /* UE may already have moved; never release the retained PGW
+         * because a completion notification was lost. */
+        ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+        ogs_error("S10 source completion timed out");
+        return true;
+    }
+    if (ue->s10_source.state != MME_S10_SOURCE_RETIRING)
+        return true;
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    sess = mme_sess_first(ue);
+    if (!sgw || !sgw->sgw_s11_teid || !sess || mme_sess_next(sess))
+        goto uncertain;
+    packet = mme_s11_build_delete_session_request(
+            OGS_GTP2_DELETE_SESSION_REQUEST_TYPE, sess,
+            OGS_GTP_DELETE_IN_S10_SOURCE_RETIREMENT);
+    if (!packet)
+        goto uncertain;
+    h.type = OGS_GTP2_DELETE_SESSION_REQUEST_TYPE;
+    h.teid = sgw->sgw_s11_teid;
+    xact = ogs_gtp_xact_local_create(sgw->gnode, &h, packet,
+            retirement_timeout, OGS_UINT_TO_POINTER(ue->id));
+    if (!xact)
+        goto uncertain;
+    xact->delete_action = OGS_GTP_DELETE_IN_S10_SOURCE_RETIREMENT;
+    xact->local_teid = ue->mme_s11_teid;
+    ue->s10_source.xact_id = xact->id;
+    ue->s10_source.state = MME_S10_SOURCE_DELETE_PENDING;
+    if (ogs_gtp_xact_commit(xact) == OGS_OK)
+        return true;
+uncertain:
+    ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+    ue->s10_source.xact_id = OGS_INVALID_POOL_ID;
+    return true;
+}
+
+void mme_s10_source_retirement_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message)
+{
+    mme_ue_t *ue = source_for_xact(xact);
+    const ogs_gtp2_tlv_cause_t *cause = &message->delete_session_response.cause;
+    uint8_t value = cause->presence && cause->data && cause->len >= 2 ?
+        ((const uint8_t *)cause->data)[0] : 0;
+    bool matched = ue && xact->local_teid == ue->mme_s11_teid &&
+        (message->h.teid == ue->mme_s11_teid ||
+         (!message->h.teid && value == OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND));
+    int rv = ogs_gtp_xact_commit(xact);
+    enb_ue_t *ran;
+    if (!ue || ue->s10_source.state != MME_S10_SOURCE_DELETE_PENDING)
+        return;
+    ue->s10_source.xact_id = OGS_INVALID_POOL_ID;
+    if (rv != OGS_OK || !matched ||
+            (value != OGS_GTP2_CAUSE_REQUEST_ACCEPTED &&
+             value != OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND)) {
+        ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+        return;
+    }
+    CLEAR_SESSION_CONTEXT(ue);
+    mme_sess_remove_all(ue);
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    if (ran && s1ap_send_ue_context_release_command(ran,
+                S1AP_Cause_PR_radioNetwork,
+                S1AP_CauseRadioNetwork_successful_handover,
+                S1AP_UE_CTX_REL_UE_CONTEXT_REMOVE, 0) == OGS_OK)
+        return;
+    if (ran) {
+        enb_ue_deassociate_mme_ue(ran, ue);
+        enb_ue_remove(ran);
+    }
+    mme_ue_remove(ue);
+}
+
+bool mme_s10_source_cancel(enb_ue_t *ran)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(ran->mme_ue_id);
+    ogs_gtp2_message_t *msg;
+    ogs_gtp2_header_t h = {0};
+    ogs_gtp_xact_t *xact;
+    ogs_pkbuf_t *packet;
+    sgw_ue_t *sgw;
+    if (!ue || ue->s10_source.state == MME_S10_SOURCE_NONE)
+        return false;
+    if (ue->s10_source.state != MME_S10_SOURCE_COMMAND_SENT)
+        return true;
+    msg = ogs_calloc(1, sizeof(*msg));
+    if (!msg)
+        goto uncertain;
+    msg->h.type = OGS_GTP2_RELOCATION_CANCEL_REQUEST_TYPE;
+    msg->relocation_cancel_request.imsi.presence = 1;
+    msg->relocation_cancel_request.imsi.data = ue->imsi;
+    msg->relocation_cancel_request.imsi.len = ue->imsi_len;
+    packet = ogs_gtp2_build_msg(msg);
+    ogs_free(msg);
+    if (!packet)
+        goto uncertain;
+    h.type = OGS_GTP2_RELOCATION_CANCEL_REQUEST_TYPE;
+    h.teid = ue->s10_source.remote_teid;
+    xact = ogs_gtp_xact_local_create(ue->s10_source.peer, &h, packet,
+            retirement_timeout, OGS_UINT_TO_POINTER(ue->id));
+    if (!xact)
+        goto uncertain;
+    xact->local_teid = ue->id;
+    ue->s10_source.xact_id = xact->id;
+    ue->s10_source.state = MME_S10_SOURCE_CANCEL_PENDING;
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    if (sgw)
+        ogs_timer_stop(sgw->t_s11_holding);
+    if (ogs_gtp_xact_commit(xact) == OGS_OK)
+        return true;
+uncertain:
+    ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+    return true;
+}
+
+void mme_s10_source_cancel_response(ogs_gtp_node_t *gnode,
+        ogs_gtp2_message_t *message)
+{
+    ogs_gtp_xact_t *xact = NULL;
+    mme_ue_t *ue;
+    enb_ue_t *ran;
+    const ogs_gtp2_tlv_cause_t *cause = &message->relocation_cancel_response.cause;
+    int rv = ogs_gtp_xact_receive(gnode, &message->h, &xact);
+    if (rv != OGS_OK || !xact)
+        return;
+    ue = source_for_xact(xact);
+    rv = ogs_gtp_xact_commit(xact);
+    if (!ue || ue->s10_source.state != MME_S10_SOURCE_CANCEL_PENDING)
+        return;
+    ue->s10_source.xact_id = OGS_INVALID_POOL_ID;
+    if (rv == OGS_OK && message->h.teid == ue->id &&
+            cause->presence && cause->data && cause->len >= 2 &&
+            ((const uint8_t *)cause->data)[0] == OGS_GTP2_CAUSE_REQUEST_ACCEPTED) {
+        memset(&ue->s10_source, 0, sizeof(ue->s10_source));
+        ran = enb_ue_find_by_id(ue->enb_ue_id);
+        if (ran)
+            s1ap_send_handover_cancel_ack(ran);
+    } else
+        ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
 }
