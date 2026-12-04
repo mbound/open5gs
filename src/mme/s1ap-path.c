@@ -169,17 +169,25 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
     ogs_nas_emm_header_t *h = NULL;
     ogs_pkbuf_t *nasbuf = NULL;
     mme_event_t *e = NULL;
+    bool provisional = false;
+    bool old_mac_failed = false;
 
     ogs_assert(enb_ue);
     ogs_assert(nasPdu);
 
+    mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
+    provisional = mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE;
+    /* Do not consume NAS or let NAS error handling release a target
+     * association before successful radio execution. */
+    if (provisional && (!mme_ue->s10.radio_executed ||
+            (mme_ue->s10.state != MME_S10_TARGET_COMPLETE_PENDING &&
+             mme_ue->s10.state != MME_S10_TARGET_ACTIVATING)))
+        return OGS_OK;
     if (nasPdu->size < sizeof(ogs_nas_emm_header_t)) {
         ogs_error("NAS PDU too short [%d]", (int)nasPdu->size);
-        enb_ue_remove(enb_ue);
+        if (!provisional) enb_ue_remove(enb_ue);
         return OGS_ERROR;
     }
-
-    mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
 
     /* The Packet Buffer(pkbuf_t) for NAS message MUST make a HEADROOM.
      * When calculating AES_CMAC, we need to use the headroom of the packet. */
@@ -218,7 +226,7 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
         ogs_error("Not implemented(security header type:0x%x)",
                 sh->security_header_type);
         ogs_pkbuf_free(nasbuf);
-        enb_ue_remove(enb_ue);
+        if (!provisional) enb_ue_remove(enb_ue);
         return OGS_ERROR;
     }
 
@@ -237,7 +245,7 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
             ogs_error("NAS PDU too short for security header [%d]",
                     (int)nasPdu->size);
             ogs_pkbuf_free(nasbuf);
-            enb_ue_remove(enb_ue);
+            if (!provisional) enb_ue_remove(enb_ue);
             return OGS_ERROR;
         }
     }
@@ -250,22 +258,55 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
     if (nasbuf->len < sizeof(ogs_nas_emm_header_t)) {
         ogs_error("NAS PDU too short for EMM header [%d]", (int)nasbuf->len);
         ogs_pkbuf_free(nasbuf);
-        enb_ue_remove(enb_ue);
+        if (!provisional) enb_ue_remove(enb_ue);
         return OGS_ERROR;
+    }
+
+    if (provisional) {
+        if (!security_header_type.integrity_protected ||
+                security_header_type.new_security_context ||
+                !SECURITY_CONTEXT_IS_VALID(mme_ue) ||
+                !mme_ue->selected_int_algorithm ||
+                procedureCode != S1AP_ProcedureCode_id_uplinkNASTransport) {
+            ogs_pkbuf_free(nasbuf);
+            return OGS_OK;
+        }
+        old_mac_failed = mme_ue->mac_failed;
+        mme_ue->mac_failed = false;
     }
 
     if (mme_ue) {
         if (nas_eps_security_decode(mme_ue,
                 security_header_type, nasbuf) != OGS_OK) {
             ogs_error("nas_eps_security_decode failed()");
+            if (provisional) mme_ue->mac_failed = old_mac_failed;
             ogs_pkbuf_free(nasbuf);
-            enb_ue_remove(enb_ue);
+            if (!provisional) enb_ue_remove(enb_ue);
             return OGS_ERROR;
         }
     }
 
     h = (ogs_nas_emm_header_t *)nasbuf->data;
     ogs_assert(h);
+    if (provisional) {
+        bool authenticated = !mme_ue->mac_failed;
+        mme_ue->mac_failed = old_mac_failed;
+        if (authenticated &&
+                h->protocol_discriminator == OGS_NAS_PROTOCOL_DISCRIMINATOR_EMM &&
+                h->message_type == OGS_NAS_EPS_TRACKING_AREA_UPDATE_REQUEST) {
+            /* Keep the newest authenticated TAU only. Security decode has
+             * already consumed NAS COUNT; dispatch plaintext exactly once
+             * after activation, never run MAC verification a second time. */
+            if (mme_ue->s10_early_tau)
+                ogs_pkbuf_free(mme_ue->s10_early_tau);
+            mme_ue->s10_early_tau = nasbuf;
+            mme_ue->s10_early_tau_nas_type = security_header_type.type;
+            mme_ue->s10_early_tau_enb_id = enb_ue->id;
+            return OGS_OK;
+        }
+        ogs_pkbuf_free(nasbuf);
+        return OGS_OK;
+    }
 
     if (procedureCode == S1AP_ProcedureCode_id_initialUEMessage) {
         if (h->protocol_discriminator != OGS_NAS_PROTOCOL_DISCRIMINATOR_EMM) {
@@ -274,7 +315,7 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
                     h->protocol_discriminator);
 
             ogs_pkbuf_free(nasbuf);
-            enb_ue_remove(enb_ue);
+            if (!provisional) enb_ue_remove(enb_ue);
 
             return OGS_ERROR;
         }
@@ -289,7 +330,7 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
             ogs_error("Invalid EMM message type [%d]", h->message_type);
 
             ogs_pkbuf_free(nasbuf);
-            enb_ue_remove(enb_ue);
+            if (!provisional) enb_ue_remove(enb_ue);
 
             return OGS_ERROR;
         }
@@ -331,7 +372,7 @@ int s1ap_send_to_nas(enb_ue_t *enb_ue,
                   h->protocol_discriminator);
 
         ogs_pkbuf_free(nasbuf);
-        enb_ue_remove(enb_ue);
+        if (!provisional) enb_ue_remove(enb_ue);
 
         return OGS_ERROR;
     }
