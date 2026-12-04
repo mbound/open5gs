@@ -153,61 +153,90 @@ def gtpc_packets(path):
             data = ip[ihl + 8:]
             if data[0] >> 5 != 2:
                 continue
-            teid = struct.unpack_from("!I", data, 4)[0] if data[0] & 8 and len(data) >= 12 else 0
+            has_teid = bool(data[0] & 8)
+            start = 12 if has_teid else 8
+            end = 4 + struct.unpack_from("!H", data, 2)[0]
+            if not start <= end <= len(data):
+                raise RuntimeError("invalid GTPv2-C message length")
+            teid = struct.unpack_from("!I", data, 4)[0] if has_teid else 0
+            seq = int.from_bytes(data[start - 4:start - 1], "big")
+            ies = []
+            offset = start
+            while offset < end:
+                if offset + 4 > end:
+                    raise RuntimeError("truncated GTPv2-C IE header")
+                kind, length, instance = struct.unpack_from("!BHB", data, offset)
+                offset += 4
+                if offset + length > end:
+                    raise RuntimeError("truncated GTPv2-C IE")
+                ies.append((kind, instance & 15, data[offset:offset + length]))
+                offset += length
             yield (".".join(map(str, ip[12:16])), ".".join(map(str, ip[16:20])),
-                   data[1], teid)
+                   data[1], teid, seq, ies)
 
 
 def check_wire(path, mode):
     packets = list(gtpc_packets(path))
     # GTPv2-C message types: CSR 32/33, MBR 34/35, DSR 36/37,
     # Forward Relocation 133/134, Complete 135/136, Access Context 137/138.
-    def require(src, dst, kind):
-        found = [teid for a, b, t, teid in packets
-                 if (a, b, t) == (src, dst, kind)]
+    def require(src, dst, kind, accepted=None):
+        found = [p for p in packets if p[:3] == (src, dst, kind)]
+        if accepted is not None:
+            def cause(p):
+                return next((v[0] for t, i, v in p[5]
+                             if t == 2 and i == 0 and v), None)
+            found = [p for p in found if cause(p) is not None and
+                     (cause(p) == 16) == accepted]
         if not found:
-            raise RuntimeError(f"missing GTPv2-C message {kind}: {src} -> {dst}")
+            raise RuntimeError(f"missing GTPv2-C message {kind}: {src} -> {dst}, accepted={accepted}")
         return found
 
     require(A_MME, B_MME, 133)
-    require(B_MME, A_MME, 134)
+    require(B_MME, A_MME, 134, accepted=mode == "positive")
     require(B_MME, B_SGW, 32)
-    require(B_SGW, B_MME, 33)
-    require(A_SGW, PGW, 32)
-    # No fresh PDN at PGW from the visited SGW.
-    if any(a == B_SGW and b == PGW and t == 32 for a, b, t, _ in packets):
-        raise RuntimeError("visited SGW created a replacement home PDN")
+    require(B_SGW, B_MME, 33, accepted=True)
+    initial = require(A_SGW, PGW, 32)
+    # Retransmission is allowed; replacement Create Session is not.
+    if len({p[4] for p in initial}) != 1 or any(
+            p[1] == PGW and p[2] == 32 and p[0] != A_SGW for p in packets):
+        raise RuntimeError("replacement home PDN Create Session detected")
+    initial_rsp = require(PGW, A_SGW, 33, accepted=True)
+    anchor = set()
+    for p in initial_rsp:
+        for kind, _, value in p[5]:
+            # F-TEID IE, S5/S8 PGW GTP-C interface type (7).
+            if kind == 87 and len(value) >= 5 and value[0] & 63 == 7:
+                anchor.add(struct.unpack_from("!I", value, 1)[0])
+    if len(anchor) != 1 or 0 in anchor:
+        raise RuntimeError("initial PGW control F-TEID missing or inconsistent")
+    pgw_teid = next(iter(anchor))
     if mode != "positive":
         require(B_MME, B_SGW, 36)
-        require(B_SGW, B_MME, 37)
-        if any(a == B_SGW and b == PGW and t == 34 for a, b, t, _ in packets):
-            raise RuntimeError("preparation-only changed PGW path")
+        require(B_SGW, B_MME, 37, accepted=True)
+        if any(p[:3] == (B_SGW, PGW, 34) for p in packets):
+            raise RuntimeError("failed preparation changed PGW path")
     else:
         for source, target, old_sgw, new_sgw in (
                 (A_MME, B_MME, A_SGW, B_SGW),
                 (B_MME, A_MME, B_SGW, A_SGW)):
             require(source, target, 133)
-            require(target, source, 134)
+            require(target, source, 134, accepted=True)
             require(source, target, 137)
-            require(target, source, 138)
+            require(target, source, 138, accepted=True)
             require(target, source, 135)
-            require(source, target, 136)
+            require(source, target, 136, accepted=True)
             require(target, new_sgw, 34)
-            require(new_sgw, target, 35)
+            require(new_sgw, target, 35, accepted=True)
             require(source, old_sgw, 36)
-            require(old_sgw, source, 37)
-        # Compare the real PGW destination TEID on both relocated MBRs.
-        # The source SGW also sends an ordinary initial attach MBR, so
-        # require the same nonzero TEID rather than an exact packet count.
-        a = set(require(A_SGW, PGW, 34))
-        b = set(require(B_SGW, PGW, 34))
-        if not (a & b) - {0}:
-            raise RuntimeError("PGW anchor control TEID not retained")
-        require(PGW, B_SGW, 35)
-        require(PGW, A_SGW, 35)
-    if any(dst == PGW and kind == 36 for _, dst, kind, _ in packets):
+            require(old_sgw, source, 37, accepted=True)
+            mbr = require(new_sgw, PGW, 34)
+            if any(p[3] != pgw_teid for p in mbr):
+                raise RuntimeError("Modify Bearer changed original home PGW TEID")
+            require(PGW, new_sgw, 35, accepted=True)
+    if any(p[1] == PGW and p[2] == 36 for p in packets):
         raise RuntimeError("home PGW received a destructive Delete Session")
-    print(f"Wire checks passed: {len(packets)} GTPv2-C packets", flush=True)
+    print(f"Wire checks passed: {len(packets)} GTPv2-C packets, PGW TEID={pgw_teid:#x}",
+          flush=True)
 
 
 def main():
