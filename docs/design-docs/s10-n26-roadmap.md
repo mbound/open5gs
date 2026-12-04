@@ -1,6 +1,6 @@
 # EPC S10, EN-DC (NSA Option 3), and N26 implementation plan
 
-Status (3 December 2026): Source MME sends Forward Relocation Requests; receiver performs admission preflight, with an owned IPv4 PDN snapshot and a preparation-only S11 CSR builder. **Positive target admission, SGW staging/activation and end-to-end S10 handover remain incomplete.** New December changes are committed but not build-validated.
+Status (3 December 2026): Source MME sends Forward Relocation Requests and target admission preflight exists. The target SGW preparation and delayed activation code is now implemented on the S10 branch. **Positive MME admission, S1AP execution and end-to-end session continuity remain incomplete. December code is not build-validated.**
 Baseline: [upstream integration RC1](https://github.com/mbound/open5gs/tree/integration/upstream-2026-11-05-rc1), commit `b5c8abdd05a9a2f487b8c61e72cbf67425375fd6`.
 Development branch: `feature/s10-gtpv2-control-plane`.
 
@@ -309,6 +309,79 @@ References:
 - https://itecspec.com/3gpp/23.401/s/5.5.1.2.2
 - https://itecspec.com/3gpp/29.274/s/7.2.1
 
+#### Progress checkpoint — 3 December 2026 (SGW two-phase relocation)
+
+Resumed from GitHub commit `5c3b7ea73648f2e921c396e3fdaf384719f33590`.
+No unique changes reside on a remote worker.
+
+Implemented in the SGW-C:
+
+- `s1-relocation.h`: shared classifier and strict one-IPv4-PDN,
+  one-default-EBI CSR preflight, identifying the existing P-GW
+  user-plane F-TEID in instance 3. Reject missing or malformed PAA,
+  F-TEIDs, unsupported OI/target-eNB endpoint and extra bearers before
+  IMSI collision handling. Legacy internal instance-2 X2/TAU remains
+  on its previous path.
+- `context.[ch]`: explicit PREPARING, STAGED, ACTIVATING, CANCELING
+  and UNCERTAIN states; retained target serving PLMN, S11 and S5
+  activation transaction IDs and cancellation ID. Reject relocation
+  collisions with live SGW sessions; an empty retired UE does not
+  block a reverse handover.
+- `s11-handler.c`: reserve target bearer with the original P-GW
+  uplink F-TEID and PAA, then establish PFCP resources locally.
+  Validate single-bearer activation, ownership and target eNB F-TEID
+  before switching the target downlink FAR. Cancellation of a staged
+  leg is local PFCP deletion only.
+- `sxa-handler.c`: acknowledge successful preparation via S11 without
+  sending S5/S8 signalling. On target S11 Modify Bearer, wait for the
+  local PFCP downlink activation, then send a fresh S5/S8 Modify Bearer
+  to the existing P-GW TEID. Its sender F-TEID and bearer instance 1
+  contain the target SGW control/user-plane endpoints, not the eNB
+  endpoint. Carry target Serving Network and available ULI.
+- `s5c-handler.c`: correlate the new relocation action using the
+  local expected TEID and both transactions. Construct the S11
+  response with the retained EBI and target S1-U SGW endpoint.
+  Only a matching accepted S5/S8 response returns the leg to ordinary
+  active operation; ambiguous/rejected results quarantine the leg.
+- `pfcp-path.c`: send failure to the MME on preparation, activation
+  or local cancellation timeout, keeping unknown UP-SEID preparation
+  and ambiguous P-GW outcomes protected against destructive cleanup.
+- Extended `tests/unit/mme-s10-build-test.c` to test the actual SGW-C
+  classifier/validator with the target MME CSR builder, including
+  malformed F-TEID, PAA omission, additional bearer, nonzero initial
+  TEID and incompatible indications.
+
+**Validation status:** no new build or test execution. Heimdall Worker 02
+returns a terminated session; local checkout cannot resolve GitHub,
+and Meson is not installed. Static inspection and GitHub commit/tree
+comparison only. Before promotion, build SGW-C and MME and run the
+unit and real two-SGW/P-GW integration tests.
+
+**Remaining limitations:** the MME still rejects positive S10 handover.
+The new preparation builder has not been connected to live S11
+transmission. Distinct SGWs are mandatory in this profile. The
+instance-3 classifier intentionally rejects other standards profiles
+(e.g. OI-based relocation) pending compatibility work; the existing
+internal X2/TAU instance-2 path remains unchanged. Recovery of a lost
+PFCP establishment response without a known UP SEID, and reconciliation
+after uncertain S5 activation, still require implementation and testing.
+The existing P-GW Modify Bearer handler mutates its endpoint before PFCP
+completion; its atomicity/rollback, authorization and stale source SGW
+deletion guard still require review. No interoperability or successful
+session continuity is asserted.
+
+Next: connect provisional target MME UE/session/bearer import (including
+exact EBI ownership and security/FSM state), S11 preparation response,
+S1AP Handover Request/ACK, source positive response and Handover Command;
+implement Handover Notify and S10 complete/cancel, then validate
+S11/S5/S8 path activation and source scoped cleanup in both directions.
+
+References: TS 23.401 5.5.1.2.2 and TS 29.274 7.2.1, 7.2.2, 7.2.7,
+7.2.8 and 7.2.9. 
+- https://itecspec.com/3gpp/23.401/s/5.5.1.2.2
+- https://itecspec.com/3gpp/29.274/s/7.2.1
+- https://itecspec.com/3gpp/29.274/s/7.2.7
+
 #### Mandatory target-MME procedure
 
 1. Authorize the source peer and verify the target PLMN/TAI before
@@ -351,7 +424,7 @@ References:
 | `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Remote dispatch and PLMN/TAI collision guard implemented; outcomes pending |
 | `src/mme/s1ap-build.c` | Adapt Handover Request/Command builders for a target MME UE context and imported eNB information | Not implemented |
 | `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Preparation CSR builder in mme-s10-build; live transaction and activation pending |
-| `src/sgwc`, `src/smf`, `src/sgwu`, `src/upf` | Support required inter-SGW relocation and home-routed P-GW continuity | Not validated / likely code work |
+| `src/sgwc`, `src/smf`, `src/sgwu`, `src/upf` | Support required inter-SGW relocation and home-routed P-GW continuity | SGW-C two-phase preparation/activation code committed; PGW atomicity, recovery and validation pending |
 | `tests/handover` and `tests/transfer` | Two-MME/eNB integration tests with two PLMNs and a home P-GW | Not created |
 
 The previously implemented S10 codec, configured peer routing, Echo,
