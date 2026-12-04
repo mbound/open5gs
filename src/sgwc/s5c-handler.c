@@ -356,6 +356,126 @@ void sgwc_s5c_handle_create_session_response(
             OGS_PFCP_MODIFY_ACTIVATE));
 }
 
+/* Complete only the correlated S1 path-switch transaction. Do not
+ * forward S5 bearer F-TEIDs unmodified onto S11: the S11 response
+ * refers to the target SGW's S1-U endpoint and original EBI. */
+static void s1_relocation_modify_response(sgwc_sess_t *sess,
+        ogs_gtp_xact_t *s5, ogs_gtp2_message_t *message)
+{
+    ogs_gtp2_modify_bearer_response_t *rsp = &message->modify_bearer_response;
+    ogs_gtp_xact_t *s11;
+    sgwc_ue_t *ue;
+    sgwc_bearer_t *bearer;
+    sgwc_tunnel_t *ul;
+    ogs_gtp2_message_t *out = NULL;
+    ogs_gtp2_tlv_bearer_context_t *bc;
+    ogs_gtp2_cause_t cause = {0}, bearer_cause = {0};
+    ogs_gtp2_f_teid_t sgw_s1u = {0};
+    ogs_pkbuf_t *packet;
+    uint8_t result = OGS_GTP2_CAUSE_SYSTEM_FAILURE;
+    bool accepted = false;
+    int len, i, rv;
+
+    if (!sess || sess->s1_relocation != SGWC_S1_RELOCATION_ACTIVATING ||
+            sess->s1_s5_xact_id != s5->id ||
+            sess->s1_activation_xact_id != s5->assoc_xact_id ||
+            sess->gnode != s5->gnode)
+        return;
+
+    s11 = ogs_gtp_xact_find_by_id(sess->s1_activation_xact_id);
+    ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+    bearer = ogs_list_first(&sess->bearer_list);
+    if (rsp->cause.presence && rsp->cause.data && rsp->cause.len >= 2)
+        result = ((ogs_gtp2_cause_t *)rsp->cause.data)->value;
+    if (result == OGS_GTP2_CAUSE_REQUEST_ACCEPTED) {
+        bc = &rsp->bearer_contexts_modified[0];
+        accepted = message->h.teid == sess->sgw_s5c_teid &&
+            bearer && ogs_list_count(&sess->bearer_list) == 1 &&
+            bc->presence && bc->eps_bearer_id.presence &&
+            bc->eps_bearer_id.u8 == bearer->ebi &&
+            !rsp->bearer_contexts_marked_for_removal.presence;
+        if (bc->cause.presence &&
+                (!bc->cause.data || bc->cause.len < 2 ||
+                 ((ogs_gtp2_cause_t *)bc->cause.data)->value !=
+                    OGS_GTP2_CAUSE_REQUEST_ACCEPTED))
+            accepted = false;
+        for (i = 1; i < OGS_BEARER_PER_UE; i++)
+            if (rsp->bearer_contexts_modified[i].presence)
+                accepted = false;
+        if (!accepted)
+            result = OGS_GTP2_CAUSE_INVALID_REPLY_FROM_REMOTE_PEER;
+    }
+
+    /* On a rejection or malformed response the PGW may already have
+     * modified control/user-plane state; do not infer that its old
+     * leg is still active. Keep the new leg quarantined for recovery. */
+    sess->s1_relocation = accepted ? SGWC_S1_RELOCATION_NONE :
+        SGWC_S1_RELOCATION_UNCERTAIN;
+    sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+    sess->s1_s5_xact_id = OGS_INVALID_POOL_ID;
+    rv = ogs_gtp_xact_commit(s5);
+    ogs_expect(rv == OGS_OK);
+    if (!s11 || !ue)
+        return;
+    if (!accepted) {
+        ogs_gtp_send_error_message(s11, ue->mme_s11_teid,
+                OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE, result);
+        return;
+    }
+
+    ul = sgwc_ul_tunnel_in_bearer(bearer);
+    if (!ul || !ul->local_teid ||
+            (!ul->local_addr && !ul->local_addr6))
+        goto failure;
+    sgw_s1u.interface_type = ul->interface_type;
+    sgw_s1u.teid = htobe32(ul->local_teid);
+    if (ogs_gtp2_sockaddr_to_f_teid(ul->local_addr, ul->local_addr6,
+                &sgw_s1u, &len) != OGS_OK)
+        goto failure;
+
+    out = ogs_calloc(1, sizeof(*out));
+    if (!out)
+        goto failure;
+    out->h.type = OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE;
+    out->h.teid = ue->mme_s11_teid;
+    cause.value = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+    out->modify_bearer_response.cause.presence = 1;
+    out->modify_bearer_response.cause.data = &cause;
+    out->modify_bearer_response.cause.len = sizeof(cause);
+    bc = &out->modify_bearer_response.bearer_contexts_modified[0];
+    bc->presence = 1;
+    bc->eps_bearer_id.presence = 1;
+    bc->eps_bearer_id.u8 = bearer->ebi;
+    bearer_cause.value = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+    bc->cause.presence = 1;
+    bc->cause.data = &bearer_cause;
+    bc->cause.len = sizeof(bearer_cause);
+    bc->s1_u_enodeb_f_teid.presence = 1;
+    bc->s1_u_enodeb_f_teid.data = &sgw_s1u;
+    bc->s1_u_enodeb_f_teid.len = len;
+    bc->charging_id = rsp->bearer_contexts_modified[0].charging_id;
+
+    packet = ogs_gtp2_build_msg(out);
+    if (!packet)
+        goto failure;
+    rv = ogs_gtp_xact_update_tx(s11, &out->h, packet);
+    ogs_free(out);
+    if (rv != OGS_OK)
+        return;
+    rv = ogs_gtp_xact_commit(s11);
+    ogs_expect(rv == OGS_OK);
+    return;
+
+failure:
+    if (out)
+        ogs_free(out);
+    /* The anchor moved, so keep the active leg even when the S11
+     * response cannot be constructed. */
+    ogs_gtp_send_error_message(s11, ue->mme_s11_teid,
+            OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+            OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+}
+
 void sgwc_s5c_handle_modify_bearer_response(
         sgwc_sess_t *sess, ogs_gtp_xact_t *s5c_xact,
         ogs_pkbuf_t *gtpbuf, ogs_gtp2_message_t *message)
@@ -381,6 +501,14 @@ void sgwc_s5c_handle_modify_bearer_response(
      * Check Transaction
      ********************/
     ogs_assert(s5c_xact);
+    if (sess && sess->s1_relocation != SGWC_S1_RELOCATION_NONE) {
+        if (sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
+                sess->s1_s5_xact_id == s5c_xact->id)
+            s1_relocation_modify_response(sess, s5c_xact, message);
+        else
+            ogs_gtp_xact_commit(s5c_xact);
+        return;
+    }
     s11_xact = ogs_gtp_xact_find_by_id(s5c_xact->assoc_xact_id);
 
     rv = ogs_gtp_xact_commit(s5c_xact);
