@@ -16,7 +16,7 @@ static void s10_forward_relocation_body_test(abts_case *tc, void *data)
     ogs_pkbuf_t *packet = NULL;
     ogs_eps_tai_t target = {0}, wrong = {0};
     ogs_ip_t source_ip = {0}, sgw_ip = {0};
-    uint8_t imsi[] = { 0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0x11 };
+    uint8_t imsi[] = { 0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0xf1 };
     uint8_t ran[] = { 0x32, 0x11, 0x98, 0x00 };
     S1AP_Cause_t cause = {0};
 
@@ -171,7 +171,7 @@ static void s10_sgw_preparation_body_test(abts_case *tc, void *data)
     ogs_pkbuf_t *packet = NULL;
     ogs_gtp2_create_session_request_t *r;
     ogs_gtp2_tlv_bearer_context_t *b;
-    uint8_t imsi[] = {0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0x11};
+    uint8_t imsi[] = {0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x00, 0xf1};
     uint32_t teid;
     int rc;
 
