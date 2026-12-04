@@ -496,3 +496,67 @@ int mme_s10_validate_ipv4_pdn(
     mme_s10_pdn_snapshot_t snapshot;
     return mme_s10_decode_ipv4_pdn(pdn, &snapshot);
 }
+
+
+/* TS 33.401 §7.2.8.4.3 / Annex A.4. A retransmission must reuse
+ * the same encoded message, not consume another NH/NCC pair. */
+int mme_s10_advance_next_hop(mme_ue_t *ue)
+{
+    uint8_t next[OGS_SHA256_DIGEST_SIZE];
+    if (!SECURITY_CONTEXT_IS_VALID(ue) || ue->nas_eps.mme.tsc != 0)
+        return OGS_ERROR;
+    ogs_kdf_nh_enb(ue->kasme, ue->nh, next);
+    memcpy(ue->nh, next, sizeof(next));
+    memset(next, 0, sizeof(next));
+    ue->nhcc = (ue->nhcc + 1) & 7;
+    return OGS_OK;
+}
+
+mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
+        const mme_s10_pdn_snapshot_t *pdn)
+{
+    mme_sess_t *sess;
+    mme_bearer_t *bearer;
+    ogs_session_t config = {0};
+
+    if (!ue || !pdn || !ogs_list_empty(&ue->sess_list) ||
+            !pdn->apn[0] || !memchr(pdn->apn, 0, sizeof(pdn->apn)) ||
+            !pdn->ipv4_address || !pdn->pgw_control_ip.ipv4 ||
+            !pdn->pgw_control_ip.addr || !pdn->pgw_control_teid ||
+            !pdn->pgw_user_ip.ipv4 || !pdn->pgw_user_ip.addr ||
+            !pdn->pgw_user_teid || pdn->ebi < MIN_EPS_BEARER_ID ||
+            pdn->ebi > MAX_EPS_BEARER_ID || !pdn->qos.qci ||
+            !pdn->qos.priority_level || pdn->qos.priority_level > 15 ||
+            pdn->qos.ul_gbr || pdn->qos.dl_gbr ||
+            pdn->qos.ul_mbr || pdn->qos.dl_mbr)
+        return NULL;
+
+    config.name = (char *)pdn->apn;
+    config.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    config.qos.index = pdn->qos.qci;
+    config.qos.arp.priority_level = pdn->qos.priority_level;
+    config.qos.arp.pre_emption_capability = pdn->qos.pre_emption_capability;
+    config.qos.arp.pre_emption_vulnerability =
+        pdn->qos.pre_emption_vulnerability;
+    if (pdn->ambr_present) {
+        config.ambr.uplink = pdn->ambr_uplink;
+        config.ambr.downlink = pdn->ambr_downlink;
+    }
+
+    sess = mme_sess_add_for_relocation(ue, pdn->ebi);
+    if (!sess)
+        return NULL;
+    mme_sess_set_session(sess, &config);
+    sess->paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    sess->paa.addr = pdn->ipv4_address;
+    sess->pgw_s5c_ip = pdn->pgw_control_ip;
+    sess->pgw_s5c_teid = pdn->pgw_control_teid;
+    bearer = mme_default_bearer_in_sess(sess);
+    ogs_assert(bearer);
+    bearer->qos = config.qos;
+    bearer->pgw_s5u_ip = pdn->pgw_user_ip;
+    bearer->pgw_s5u_teid = pdn->pgw_user_teid;
+    /* Leave ESM inactive until SGW preparation is acknowledged.
+     * The relocation state machine, not NAS activation, promotes it. */
+    return sess;
+}
