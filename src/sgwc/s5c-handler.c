@@ -501,9 +501,14 @@ void sgwc_s5c_handle_modify_bearer_response(
      * Check Transaction
      ********************/
     ogs_assert(s5c_xact);
-    if (sess && sess->s1_relocation != SGWC_S1_RELOCATION_NONE) {
-        if (sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
-                sess->s1_s5_xact_id == s5c_xact->id)
+    if (s5c_xact->modify_action == OGS_GTP_MODIFY_IN_S1_RELOCATION) {
+        /* Resolve by the transaction's expected TEID, not an untrusted
+         * response header that might select a different live session. */
+        sess = sgwc_sess_find_by_teid(s5c_xact->local_teid);
+        if (sess && sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
+                sess->s1_s5_xact_id == s5c_xact->id &&
+                sess->s1_activation_xact_id == s5c_xact->assoc_xact_id &&
+                sess->gnode == s5c_xact->gnode)
             s1_relocation_modify_response(sess, s5c_xact, message);
         else
             ogs_gtp_xact_commit(s5c_xact);
