@@ -4386,6 +4386,9 @@ void mme_ue_remove(mme_ue_t *mme_ue)
         ogs_assert(mme_m_tmsi_free(mme_ue->next.m_tmsi) == OGS_OK);
     }
 
+    if (mme_ue->s10_early_tau)
+        ogs_pkbuf_free(mme_ue->s10_early_tau);
+
     /* Clear the saved PDN Connectivity Request */
     OGS_NAS_CLEAR_DATA(&mme_ue->pdn_connectivity_request);
 
