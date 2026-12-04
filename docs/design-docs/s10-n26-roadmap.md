@@ -459,7 +459,7 @@ Per-peer settings under `mme.gtpc.client.mme`:
   reject and roll back; no source Handover Command.
 - `experimental_handover: true` (with prepare_only false): enable the
   restricted positive path on both participating MMEs. Trusted lab
-  networks only, not a substitute for subscriber roaming authorization.
+  networks only. Both enabled modes now require a per-peer exact IMSI list (maximum 32), one APN, and configured peer TAIs. Configure the same authorized subscriber/APN on both sides. This is a static lab policy, not full HSS-driven roaming authorization.
 
 Example fragment for MME A (replace addresses and TAI with MME B's
 actual configured values, and configure the reciprocal entry on B):
@@ -471,6 +471,8 @@ mme:
       mme:
         - address: 10.10.20.2
           experimental_handover: true
+          authorized_imsi: ["001010000000001"]
+          authorized_apn: internet
           tai:
             - plmn_id:
                 mcc: 001
@@ -488,6 +490,37 @@ early TAU retransmission, multi-PDN/IPv6/dedicated bearers, and automated
 bidirectional live integration. Ambiguous post-radio execution outcomes
 are quarantined rather than blindly deleting the retained session;
 automatic recovery of quarantined contexts remains incomplete.
+
+#### 4 December — PGW ownership and NAS concurrency hardening
+
+- S5/S8 inter-SGW Modify Bearer now validates the new CP and UP endpoints,
+  the existing default EBI and serving network before staging a PFCP
+  update. The committed SGW CP peer, TEID, UP endpoint, serving PLMN and
+  local FAR remain unchanged until the matching PFCP acceptance. A
+  negative, missing or ambiguous PFCP result quarantines the PDN rather
+  than guessing the actual UPF state. This is a restricted one-bearer,
+  IPv4-peer path and may reject legacy inter-SGW procedures outside
+  that profile; run X2/TAU regression before promotion.
+- Delete Session from a stale SGW peer is rejected even if Sender
+  F-TEID is omitted. Initial-TEID Create Session replacement is blocked
+  while the existing PDN's relocation is pending or uncertain.
+- Per-peer IMSI/APN allowlist is enforced at source and target before
+  initiating enabled relocation; a missing policy is a configuration
+  error. Unit test added for exact subscriber identity and APN matching.
+- Authenticated early TAU on the target is buffered during completion/
+  activation and dispatched after activation without a second MAC check.
+  The first relocated ULR sets bit 9 or bit 10 depending on whether the
+  PLMN changed (TS 29.272 5.2.1.1.2 and 7.3.7); the initial-attach
+  indicator remains clear.
+- The prior live S10 checkpoint failed compilation on nonexistent
+  EMM/ESM header names; corrected to the common MME FSM header. Build
+  and test evidence for the new changes is still pending.
+
+Remaining: prove PFCP success/failure/timeout behavior and recover
+quarantined contexts; complete cancellation before the target TEID is
+known, late-message handling, independent wire conformance, EPLMN/HRL,
+full HSS-driven roaming authorization and two-EPC integration. The
+positive path remains explicitly experimental.
 
 #### Tests required before MVP is declared finished
 
@@ -542,7 +575,7 @@ implemented handover.
 
 ## Compatibility and promotion
 
-- The canonical `inter-plmn-hr-n2-ho` branch stays untouched until 5GC HR/N14 regressions pass against the upstream-integrated code.
+- The existing `inter-plmn-hr-n2-ho` branch is the validated 5G SA/N2/N14 baseline. After S10 acceptance, create `inter-plmn-hr-ho-5g-lte` from that baseline and integrate `feature/s10-gtpv2-control-plane`. Run combined EPC/5GC regressions before making the new branch canonical for LTE, 5G SA, NSA and N26 development. `main` is not the integration target.
 - Use targeted feature branches and keep 5GC, EPC and mixed-mode regression suites in CI.
 - **5GC regression gate:** On 5 November the worker ran the two 5GC
   mobility tests; both aborted before handover due to unresolved
