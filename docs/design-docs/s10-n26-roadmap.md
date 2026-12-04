@@ -427,18 +427,67 @@ References: TS 23.401 5.5.1.2.2 and TS 29.274 7.2.1, 7.2.2, 7.2.7,
 
 | Module | Required change | Status |
 | --- | --- | --- |
-| `src/mme/mme-s10-handler.[ch]` | Replace rejection-only flow with source/target Forward Relocation, Complete and Cancel handlers | Preflight and negative responses implemented; positive handlers pending |
-| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | FR request/response and S11 preparation codecs; live dispatch, complete/cancel pending |
-| `src/mme/mme-context.[ch]` | Add bounded per-UE S10 relocation context and TEID ownership/lookup | Provisional allocation and exact EBI import helpers; persistent transaction state/lookup pending |
-| `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Remote dispatch and PLMN/TAI collision guard implemented; outcomes pending |
-| `src/mme/s1ap-build.c` | Adapt Handover Request/Command builders for a target MME UE context and imported eNB information | Not implemented |
-| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Preparation CSR builder and response validator in mme-s10-build; live transaction and activation pending |
+| `src/mme/mme-s10-handler.[ch]` | Replace rejection-only flow with source/target Forward Relocation, Complete and Cancel handlers | Experimental positive preparation, completion, cancel and status transfer wired; live validation pending |
+| `src/mme/mme-s10-build.[ch]` | Encode real MM Context, PDN Connection and transaction-specific IEs | FR request/response and S11 preparation codecs; live dispatch wired |
+| `src/mme/mme-context.[ch]` | Add bounded per-UE S10 relocation context and TEID ownership/lookup | Provisional allocation, exact EBI import, source/target transaction state and identity publication wired |
+| `src/mme/s1ap-handler.c` | Dispatch remote target TAI to S10; handle source/target S1AP outcomes | Remote dispatch, ACK, Notify, Cancel, Status Transfer and S1 release/reset routing wired |
+| `src/mme/s1ap-build.c` | Adapt Handover Request/Command builders for a target MME UE context and imported eNB information | Staged E-RAB and no-forwarding indication wired |
+| `src/mme/mme-s11-[build,handler].c` | Use transferred S-GW/P-GW/EBI context for target-path activation | Live staging/activation and scoped rollback/source retirement wired |
 | `src/sgwc`, `src/smf`, `src/sgwu`, `src/upf` | Support required inter-SGW relocation and home-routed P-GW continuity | SGW-C two-phase preparation/activation code committed; PGW atomicity, recovery and validation pending |
 | `tests/handover` and `tests/transfer` | Two-MME/eNB integration tests with two PLMNs and a home P-GW | Not created |
 
 The previously implemented S10 codec, configured peer routing, Echo,
 negative response and basic transaction matching remain the *foundation*,
 not evidence that Forward Relocation succeeds.
+
+#### 4 December 2026 — experimental positive-path checkpoint
+
+Source and target MME state machines are connected to S1AP and GTPv2-C.
+Target SGW staging precedes radio admission; the positive relocation
+response carries target RAN information, and Notify gates completion
+and S11/S8 path activation. Source retirement uses scoped SGW deletion,
+not ordinary home-PDN deletion. PDCP status transfer is relayed via
+Forward Access Context Notification/Acknowledge. The first authenticated
+post-handover TAU initiates S6a ULR and allocates a target GUTI; ULA is
+checked for the transferred APN before TAU Accept.
+
+Per-peer settings under `mme.gtpc.client.mme`:
+
+- Default (both flags false): reject positive relocation; transport and
+  preflight remain available.
+- `prepare_only: true`: stage the SGW and target RAN, then deliberately
+  reject and roll back; no source Handover Command.
+- `experimental_handover: true` (with prepare_only false): enable the
+  restricted positive path on both participating MMEs. Trusted lab
+  networks only, not a substitute for subscriber roaming authorization.
+
+Example fragment for MME A (replace addresses and TAI with MME B's
+actual configured values, and configure the reciprocal entry on B):
+
+```yaml
+mme:
+  gtpc:
+    client:
+      mme:
+        - address: 10.10.20.2
+          experimental_handover: true
+          tai:
+            - plmn_id:
+                mcc: 001
+                mnc: 02
+              tac: 2
+```
+
+This checkpoint is **implementation, not acceptance**. It supports the
+one IPv4 PDN, one default EBI, different SGW, no direct/indirect data
+forwarding profile only. Latest code is not yet certified by compilation
+or two-EPC execution. Outstanding work: pre-handover roaming/subscription
+authorization, P-GW atomicity and failure recovery, cancellation and
+late/reordered messages, timer reconciliation, PDCP status validation,
+early TAU retransmission, multi-PDN/IPv6/dedicated bearers, and automated
+bidirectional live integration. Ambiguous post-radio execution outcomes
+are quarantined rather than blindly deleting the retained session;
+automatic recovery of quarantined contexts remains incomplete.
 
 #### Tests required before MVP is declared finished
 
