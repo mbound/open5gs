@@ -254,7 +254,6 @@ static int begin_target_preparation(ogs_gtp_xact_t *fr,
     ogs_gtp2_header_t h = {0};
     ogs_gtp_xact_t *xact;
     ogs_pkbuf_t *packet;
-    OCTET_STRING_t container = {0};
 
     if (!trusted_preparation_peer(fr->gnode, req) ||
             mme_s10_parse_macro_target(&req->target_identification,
@@ -282,9 +281,10 @@ static int begin_target_preparation(ogs_gtp_xact_t *fr,
                 !target_ip.ipv4 || old_ip.addr == target_ip.addr)
             goto local_failure;
     }
-    container.buf = (uint8_t *)req->e_utran_transparent_container.data + 1;
-    container.size = req->e_utran_transparent_container.len - 1;
-    OGS_ASN_STORE_DATA(&ue->container, &container);
+    if (OCTET_STRING_fromBuf(&ue->container,
+                (const char *)req->e_utran_transparent_container.data + 1,
+                req->e_utran_transparent_container.len - 1) != 0)
+        goto local_failure;
     ran->handover_type = S1AP_HandoverType_intralte;
     ue->s10.cause_group = S1AP_Cause_PR_radioNetwork + fcause[0];
     ue->s10.cause_value = fcause[1];
