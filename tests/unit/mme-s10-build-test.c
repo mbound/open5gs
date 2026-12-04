@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "mme/mme-s10-build.h"
+#include "sgwc/s1-relocation.h"
 #include "core/abts.h"
 
 static void s10_forward_relocation_body_test(abts_case *tc, void *data)
@@ -208,6 +209,39 @@ static void s10_sgw_preparation_body_test(abts_case *tc, void *data)
 
     r = &decoded->create_session_request;
     b = &r->bearer_contexts_to_be_created[0];
+    ABTS_TRUE(tc, sgwc_s1_relocation_requested(r));
+    ABTS_TRUE(tc, sgwc_s1_preparation_valid(decoded));
+
+    /* Production SGW-C classifier and validator must reject rather
+     * than silently establish a replacement PDN. */
+    decoded->h.teid = 1;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    decoded->h.teid = 0;
+    r->indication_flags.presence = 1;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    r->indication_flags.presence = 0;
+    r->bearer_contexts_to_be_created[1].presence = 1;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    r->bearer_contexts_to_be_created[1].presence = 0;
+    b->s1_u_enodeb_f_teid.presence = 1;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    b->s1_u_enodeb_f_teid.presence = 0;
+    r->pdn_address_allocation.presence = 0;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    r->pdn_address_allocation.presence = 1;
+    b->s5_s8_u_pgw_f_teid.len--;
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    b->s5_s8_u_pgw_f_teid.len++;
+    b->s5_s8_u_pgw_f_teid.presence = 0;
+    ABTS_TRUE(tc, !sgwc_s1_relocation_requested(r));
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    r->bearer_contexts_to_be_created[1].s5_s8_u_pgw_f_teid.presence = 1;
+    ABTS_TRUE(tc, sgwc_s1_relocation_requested(r));
+    ABTS_TRUE(tc, !sgwc_s1_preparation_valid(decoded));
+    r->bearer_contexts_to_be_created[1].s5_s8_u_pgw_f_teid.presence = 0;
+    b->s5_s8_u_pgw_f_teid.presence = 1;
+    ABTS_TRUE(tc, sgwc_s1_preparation_valid(decoded));
+
     ABTS_INT_EQUAL(tc, 1, b->presence);
     ABTS_INT_EQUAL(tc, 5, b->eps_bearer_id.u8);
     ABTS_INT_EQUAL(tc, 0, b->s1_u_enodeb_f_teid.presence);
