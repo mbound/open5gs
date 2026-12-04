@@ -47,4 +47,32 @@ ogs_pkbuf_t *mme_s10_build_sgw_preparation_request(
         const ogs_ip_t *mme_ip, uint32_t mme_teid,
         const ogs_gtp2_ue_timezone_t *timezone);
 
+typedef struct mme_s10_sgw_preparation_s {
+    uint32_t s11_teid;
+    ogs_ip_t s11_ip;
+    uint32_t s1u_teid;
+    ogs_ip_t s1u_ip;
+} mme_s10_sgw_preparation_t;
+
+int mme_s10_decode_sgw_preparation_response(
+        const ogs_gtp2_create_session_response_t *rsp,
+        const mme_s10_pdn_snapshot_t *pdn,
+        mme_s10_sgw_preparation_t *prepared);
+
+/* Positive response after target SGW and eNB admission, no forwarding. */
+ogs_pkbuf_t *mme_s10_build_forward_relocation_response(
+        const ogs_ip_t *local_ip, uint32_t local_teid, uint8_t ebi,
+        const uint8_t *container, size_t container_len);
+
+typedef struct mme_s10_admission_s {
+    uint32_t remote_teid;
+    ogs_ip_t remote_ip;
+    size_t container_len;
+    uint8_t container[MME_S10_TRANSPARENT_MAX_LEN];
+} mme_s10_admission_t;
+
+int mme_s10_decode_forward_relocation_response(
+        const ogs_gtp2_forward_relocation_response_t *rsp, uint8_t ebi,
+        mme_s10_admission_t *admission);
+
 #endif
