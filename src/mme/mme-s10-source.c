@@ -321,15 +321,20 @@ void mme_s10_source_retirement_response(ogs_gtp_xact_t *xact,
          (!message->h.teid && value == OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND));
     int rv = ogs_gtp_xact_commit(xact);
     enb_ue_t *ran;
-    if (!ue || ue->s10_source.state != MME_S10_SOURCE_DELETE_PENDING)
+    if (!ue || ue->s10_source.state != MME_S10_SOURCE_DELETE_PENDING) {
+        ogs_warn("S10 source retirement response has no matching pending UE");
         return;
+    }
     ue->s10_source.xact_id = OGS_INVALID_POOL_ID;
     if (rv != OGS_OK || !matched ||
             (value != OGS_GTP2_CAUSE_REQUEST_ACCEPTED &&
              value != OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND)) {
         ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
+        ogs_error("S10 source retirement not confirmed: commit=%d matched=%d cause=%u",
+                rv, matched, value);
         return;
     }
+    ogs_info("S10 source SGW retirement confirmed");
     CLEAR_SESSION_CONTEXT(ue);
     mme_sess_remove_all(ue);
     ran = enb_ue_find_by_id(ue->enb_ue_id);
