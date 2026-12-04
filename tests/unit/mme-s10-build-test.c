@@ -68,6 +68,7 @@ static void s10_forward_relocation_body_test(abts_case *tc, void *data)
     bearer->pgw_s5u_ip.addr = htobe32(0xc000020b);
     bearer->pgw_s5u_teid = 0x11223344;
 
+    ogs_plmn_id_build(&ue->tai.plmn_id, 999, 71, 2);
     ogs_plmn_id_build(&target.plmn_id, 999, 70, 2);
     target.tac = 0x1234;
     source_ip.ipv4 = 1;
@@ -91,6 +92,7 @@ static void s10_forward_relocation_body_test(abts_case *tc, void *data)
         goto done;
     r = &decoded->forward_relocation_request;
 
+    ABTS_INT_EQUAL(tc, 1, r->serving_network.presence);
     ABTS_INT_EQUAL(tc, 1, r->mme_sgsn_amf_ue_mm_context.presence);
     ABTS_INT_EQUAL(tc, 1, r->target_identification.presence);
     ABTS_INT_EQUAL(tc, 9, r->target_identification.len);
@@ -281,10 +283,52 @@ done:
     ogs_free(decoded);
 }
 
+static void s10_positive_admission_test(abts_case *tc, void *data)
+{
+    ogs_ip_t local = {0};
+    uint8_t ran[] = {0x12, 0x34, 0x56};
+    ogs_gtp2_message_t *msg = ogs_calloc(1, sizeof(*msg));
+    ogs_pkbuf_t *packet = NULL;
+    mme_s10_admission_t admission = {0};
+    ogs_gtp2_forward_relocation_response_t *r;
+    ABTS_PTR_NOTNULL(tc, msg);
+    if (!msg) return;
+    local.ipv4 = 1;
+    local.addr = htobe32(0xc0000201);
+    packet = mme_s10_build_forward_relocation_response(
+            &local, 0x12345678, 7, ran, sizeof(ran));
+    ABTS_PTR_NOTNULL(tc, packet);
+    if (!packet) goto done;
+    r = &msg->forward_relocation_response;
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_tlv_parse_msg(r,
+                &ogs_gtp2_tlv_desc_forward_relocation_response,
+                packet, OGS_TLV_MODE_T1_L2_I1));
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_decode_forward_relocation_response(r, 7, &admission));
+    ABTS_INT_EQUAL(tc, 0x12345678, admission.remote_teid);
+    ABTS_INT_EQUAL(tc, local.addr, admission.remote_ip.addr);
+    ABTS_INT_EQUAL(tc, sizeof(ran), admission.container_len);
+    ABTS_INT_EQUAL(tc, 0, memcmp(ran, admission.container, sizeof(ran)));
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_forward_relocation_response(r, 5, &admission));
+    r->sender_s_f_teid_for_control_plane.len--;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_forward_relocation_response(r, 7, &admission));
+    r->sender_s_f_teid_for_control_plane.len++;
+    r->indication_flags.presence = 0;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_forward_relocation_response(r, 7, &admission));
+    ABTS_INT_EQUAL(tc, 0x12345678, admission.remote_teid);
+done:
+    if (packet) ogs_pkbuf_free(packet);
+    ogs_free(msg);
+}
+
 abts_suite *test_mme_s10_build(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
     abts_run_test(suite, s10_forward_relocation_body_test, NULL);
     abts_run_test(suite, s10_sgw_preparation_body_test, NULL);
+    abts_run_test(suite, s10_positive_admission_test, NULL);
     return suite;
 }
