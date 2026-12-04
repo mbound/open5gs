@@ -148,6 +148,9 @@ typedef struct smf_context_s {
     int             p_cscf6_index;
 
     ogs_list_t      sgw_s5c_list;   /* SGW GTPC Node List */
+#define SMF_MAX_S10_SGW_PEERS 32
+    int             num_s10_sgw_peers;
+    uint32_t        s10_sgw_peers[SMF_MAX_S10_SGW_PEERS]; /* IPv4, network order */
     ogs_list_t      ip_pool_list;
 
     ogs_hash_t      *supi_hash;     /* hash table (SUPI) */
