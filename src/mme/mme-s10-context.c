@@ -583,3 +583,20 @@ int mme_s10_decode_imsi(const uint8_t *imsi, size_t len, char *digits)
     memcpy(digits, out, n + 1);
     return OGS_OK;
 }
+
+
+bool mme_s10_peer_authorizes(const mme_s10_peer_t *peer,
+        const char *imsi, const char *apn)
+{
+    int i;
+    if (!peer || !imsi || !apn || !*imsi || !*apn ||
+            !peer->authorized_apn[0] ||
+            ogs_strcasecmp(peer->authorized_apn, apn) ||
+            peer->num_authorized_imsi <= 0 ||
+            peer->num_authorized_imsi > MME_S10_MAX_AUTHORIZED_IMSI)
+        return false;
+    for (i = 0; i < peer->num_authorized_imsi; i++)
+        if (!strcmp(peer->authorized_imsi[i], imsi))
+            return true;
+    return false;
+}
