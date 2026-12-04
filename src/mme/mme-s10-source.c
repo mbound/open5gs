@@ -391,3 +391,68 @@ void mme_s10_source_cancel_response(ogs_gtp_node_t *gnode,
     } else
         ue->s10_source.state = MME_S10_SOURCE_UNCERTAIN;
 }
+
+/* Status transfer is separate from the relocation completion transaction. */
+static void status_timeout(ogs_gtp_xact_t *xact, void *data)
+{
+    ogs_warn("S10 Forward Access Context acknowledgement timed out");
+}
+
+bool mme_s10_source_status_transfer(enb_ue_t *ran,
+        S1AP_ENB_StatusTransfer_TransparentContainer_t *container)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(ran->mme_ue_id);
+    uint8_t encoded[MME_S10_TRANSPARENT_MAX_LEN + 1] = {0};
+    asn_enc_rval_t er;
+    ogs_gtp2_message_t *msg;
+    ogs_gtp2_header_t h = {0};
+    ogs_pkbuf_t *packet;
+    ogs_gtp_xact_t *xact;
+    if (!ue || ue->s10_source.state == MME_S10_SOURCE_NONE)
+        return false;
+    if (ue->s10_source.state != MME_S10_SOURCE_COMMAND_SENT &&
+            ue->s10_source.state != MME_S10_SOURCE_RETIRING)
+        return true;
+    /* Encode the received ASN.1 object without taking ownership of it. */
+    encoded[0] = 3; /* E-UTRAN F-Container type */
+    er = aper_encode_to_buffer(
+            &asn_DEF_S1AP_ENB_StatusTransfer_TransparentContainer,
+            NULL, container, encoded + 1, sizeof(encoded) - 1);
+    if (er.encoded <= 0 || (er.encoded + 7) / 8 > (long)sizeof(encoded) - 1)
+        return true;
+    msg = ogs_calloc(1, sizeof(*msg));
+    if (!msg)
+        return true;
+    msg->h.type = OGS_GTP2_FORWARD_ACCESS_CONTEXT_NOTIFICATION_TYPE;
+    msg->forward_access_context_notification.e_utran_transparent_container.presence = 1;
+    msg->forward_access_context_notification.e_utran_transparent_container.data = encoded;
+    msg->forward_access_context_notification.e_utran_transparent_container.len =
+        1 + (er.encoded + 7) / 8;
+    packet = ogs_gtp2_build_msg(msg);
+    ogs_free(msg);
+    if (!packet)
+        return true;
+    h.type = OGS_GTP2_FORWARD_ACCESS_CONTEXT_NOTIFICATION_TYPE;
+    h.teid = ue->s10_source.remote_teid;
+    xact = ogs_gtp_xact_local_create(ue->s10_source.peer, &h, packet,
+            status_timeout, OGS_UINT_TO_POINTER(ue->id));
+    if (xact) {
+        xact->local_teid = ue->id;
+        if (ogs_gtp_xact_commit(xact) != OGS_OK)
+            ogs_warn("Cannot transmit S10 status transfer");
+    }
+    return true;
+}
+
+void mme_s10_source_status_ack(ogs_gtp_node_t *gnode,
+        ogs_gtp2_message_t *message)
+{
+    ogs_gtp_xact_t *xact = NULL;
+    if (ogs_gtp_xact_receive(gnode, &message->h, &xact) != OGS_OK || !xact)
+        return;
+    if (xact->org == OGS_GTP_LOCAL_ORIGINATOR &&
+            xact->seq[0].type == OGS_GTP2_FORWARD_ACCESS_CONTEXT_NOTIFICATION_TYPE &&
+            message->h.teid == xact->local_teid)
+        ogs_debug("S10 Forward Access Context response received");
+    ogs_gtp_xact_commit(xact);
+}
