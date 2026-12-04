@@ -267,8 +267,9 @@ static void run_s10(abts_case *tc, void *data)
     mobile_identity_suci.routing_indicator3 = 0xf;
     mobile_identity_suci.routing_indicator4 = 0xf;
     mobile_identity_suci.protection_scheme_id = OGS_PROTECTION_SCHEME_NULL;
-    test_ue = test_ue_add_by_suci(&mobile_identity_suci, "3746000006");
-    ogs_assert(test_ue);
+    /* MSIN 3746000006 encoded as low-nibble-first TBCD. */
+    test_ue = test_ue_add_by_suci(&mobile_identity_suci, "7364000060");
+    ogs_assert(test_ue && !strcmp(test_ue->imsi, "999703746000006"));
     set_location(test_ue, &tai_a, 0x1f2);
     test_ue->nas.ksi = OGS_NAS_KSI_NO_KEY_IS_AVAILABLE;
     test_ue->nas.value = OGS_NAS_ATTACH_TYPE_EPS_ATTACH;
