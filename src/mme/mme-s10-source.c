@@ -70,6 +70,12 @@ int mme_s10_start_forward_relocation(
     if (rv != OGS_OK || !source_sgw_ip.ipv4)
         return OGS_ERROR;
 
+    /* TS 33.401: fresh NH/NCC is generated at the source MME.
+     * Once handed to the transaction engine, never reuse this pair for
+     * a different relocation, even if the first attempt is rejected. */
+    if (mme_s10_advance_next_hop(ue) != OGS_OK)
+        return OGS_ERROR;
+
     /* The UE pool ID is unique per MME and serves as an S10 CP TEID
      * in this constrained profile. It must not be used for S11 lookup. */
     pkbuf = mme_s10_build_forward_relocation_request(
