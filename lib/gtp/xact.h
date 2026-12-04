@@ -138,6 +138,7 @@ typedef struct ogs_gtp_xact_s {
 #define OGS_GTP_DELETE_IN_PATH_SWITCH_REQUEST                   8
 #define OGS_GTP_DELETE_SEND_TAU_ACCEPT                          9
 #define OGS_GTP_DELETE_IN_S10_ROLLBACK                         10
+#define OGS_GTP_DELETE_IN_S10_SOURCE_RETIREMENT                11
 
     int             delete_action;
 
