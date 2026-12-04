@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "s5c-build.h"
+#include "s5c-handler.h"
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "n4-handler.h"
@@ -1386,6 +1387,9 @@ void smf_epc_n4_handle_session_modification_response(
     ogs_assert(rsp);
 
     ogs_debug("Session Modification Response [epc]");
+
+    if (smf_s5c_relocation_pfcp_response(sess, xact, recv_message, rsp))
+        return;
 
     flags = xact->modify_flags;
     ogs_assert(flags);
