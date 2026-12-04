@@ -231,10 +231,12 @@ int mme_s10_preflight_forward_relocation(
     const uint8_t *b;
     int ret = OGS_ERROR;
     int i;
+    char imsi[OGS_MAX_IMSI_BCD_LEN + 1];
 
     if (!req || !expected_tai || !req->imsi.presence ||
         !req->imsi.data || req->imsi.len == 0 ||
         req->imsi.len > OGS_MAX_IMSI_LEN ||
+        mme_s10_decode_imsi(req->imsi.data, req->imsi.len, imsi) != OGS_OK ||
         expected_enb_id > 0xfffffU ||
         mme_s10_parse_macro_target(&req->target_identification,
             &target_tai, &target_enb) != OGS_OK ||
