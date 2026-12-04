@@ -158,6 +158,7 @@ typedef struct ogs_gtp_xact_s {
 
 #define OGS_GTP_MODIFY_IN_PATH_SWITCH_REQUEST 1
 #define OGS_GTP_MODIFY_IN_E_RAB_MODIFICATION 2
+#define OGS_GTP_MODIFY_IN_S1_RELOCATION 3
     int             modify_action;
 } ogs_gtp_xact_t;
 
