@@ -20,9 +20,22 @@
 #include "nas-security.h"
 #include "emm-build.h"
 #include "mme-sm.h"
+#include "mme-s10-context.h"
 
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __emm_log_domain
+
+static bool build_equivalent_plmns(mme_ue_t *ue, ogs_nas_plmn_list_t *list)
+{
+    ogs_plmn_id_t ids[OGS_NAS_MAX_PLMN];
+    int i, count = mme_s10_ue_eplmns(ue, ids);
+    if (!count)
+        return false;
+    list->length = count * OGS_PLMN_ID_LEN;
+    for (i = 0; i < count; i++)
+        ogs_nas_from_plmn_id(&list->nas_plmn_id[i], &ids[i]);
+    return true;
+}
 
 ogs_pkbuf_t *emm_build_attach_accept(
         mme_ue_t *mme_ue, ogs_pkbuf_t *esmbuf)
@@ -166,6 +179,9 @@ ogs_pkbuf_t *emm_build_attach_accept(
             &mme_self()->served_tai[served_tai_index].list0,
             &mme_self()->served_tai[served_tai_index].list1,
             &mme_self()->served_tai[served_tai_index].list2));
+
+    if (build_equivalent_plmns(mme_ue, &attach_accept->equivalent_plmns))
+        attach_accept->presencemask |= OGS_NAS_EPS_ATTACH_ACCEPT_EQUIVALENT_PLMNS_PRESENT;
 
     attach_accept->esm_message_container.buffer = esmbuf->data;
     attach_accept->esm_message_container.length = esmbuf->len;
@@ -620,6 +636,9 @@ ogs_pkbuf_t *emm_build_tau_accept(mme_ue_t *mme_ue)
             &mme_self()->served_tai[served_tai_index].list0,
             &mme_self()->served_tai[served_tai_index].list1,
             &mme_self()->served_tai[served_tai_index].list2));
+
+    if (build_equivalent_plmns(mme_ue, &tau_accept->equivalent_plmns))
+        tau_accept->presencemask |= OGS_NAS_EPS_TRACKING_AREA_UPDATE_ACCEPT_EQUIVALENT_PLMNS_PRESENT;
 
     /* Set EPS bearer context status */
     tau_accept->presencemask |=
