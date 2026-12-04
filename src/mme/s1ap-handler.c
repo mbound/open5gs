@@ -2162,6 +2162,13 @@ void s1ap_handle_ue_context_release_request(
         return;
     }
 
+    {
+        mme_ue_t *target = mme_ue_find_by_id(enb_ue->mme_ue_id);
+        if (target && target->s10.state != MME_S10_TARGET_NONE) {
+            mme_s10_target_abort(target, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+            return;
+        }
+    }
     enb_ue->relcause.group = Cause->present;
     enb_ue->relcause.cause = (int)Cause->choice.radioNetwork;
     mme_send_release_access_bearer_or_ue_context_release(enb_ue);
@@ -5000,6 +5007,15 @@ void s1ap_handle_s1_reset(
             enb_ue->part_of_s1_reset_requested = true;
 
             mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
+            if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
+                enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+                enb_ue_remove(enb_ue);
+                if (mme_ue->s10.state == MME_S10_TARGET_ROLLED_BACK)
+                    mme_ue_remove(mme_ue);
+                else
+                    mme_s10_target_abort(mme_ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+                continue;
+            }
             if (mme_ue) {
                 ogs_assert(OGS_OK ==
                     mme_gtp_send_release_access_bearers_request(enb_ue, mme_ue,
