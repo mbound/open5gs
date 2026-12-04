@@ -71,6 +71,14 @@ mme_sess_t *mme_s10_import_pdn(mme_ue_t *ue,
 bool mme_s10_peer_authorizes(const mme_s10_peer_t *peer,
         const char *imsi, const char *apn);
 
+/* One common policy for NAS and S1AP; omit serving PLMN and
+ * deduplicate peer TAIs. Return number of authorized equivalents. */
+int mme_s10_collect_eplmns(ogs_list_t *peers,
+        const ogs_plmn_id_t *serving, const char *imsi, const char *apn,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN]);
+int mme_s10_ue_eplmns(mme_ue_t *ue,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN]);
+
 int mme_s10_decode_imsi(const uint8_t *imsi, size_t len, char *digits);
 
 int mme_s10_mm_context_encode(
