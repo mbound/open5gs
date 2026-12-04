@@ -104,6 +104,7 @@ typedef struct sgwc_sess_s {
     sgwc_s1_relocation_state_t s1_relocation;
     ogs_pool_id_t s1_activation_xact_id; /* S11 */
     ogs_pool_id_t s1_s5_xact_id;         /* S5/S8 */
+    ogs_pool_id_t s1_cancel_xact_id;     /* S11 */
     ogs_nas_plmn_id_t s1_serving_network;
 
     /* PDN Address Allocation (PAA) */
