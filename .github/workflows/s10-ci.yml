@@ -1,19 +1,9 @@
 name: S10 lean build
 on:
   push:
-    branches: [feature/s10-gtpv2-control-plane, main]
-    paths:
-      - 'src/**'
-      - 'lib/**'
-      - 'tests/**'
-      - 'configs/**'
-      - 'subprojects/**'
-      - 'meson.build'
-      - 'meson_options.txt'
-      - 'debian/control'
-      - '.github/workflows/s10-ci.yml'
+    branches: [feature/s10-gtpv2-control-plane, inter-plmn-hr-ho-5g-lte, main]
   pull_request:
-    branches: [main, feature/s10-gtpv2-control-plane]
+    branches: [main, feature/s10-gtpv2-control-plane, inter-plmn-hr-ho-5g-lte]
   workflow_dispatch:
 
 permissions:
@@ -42,11 +32,12 @@ jobs:
             libtins-dev libtalloc-dev libc-ares-dev
       - name: Configure
         run: meson setup build --buildtype=debugoptimized
-      - name: Compile EPC and regression unit targets
+      - name: Compile EPC, 5GC mobility and regression unit targets
         run: |
           ninja -C build -j 4 src/mme/open5gs-mmed src/sgwc/open5gs-sgwcd \
             src/sgwu/open5gs-sgwud src/smf/open5gs-smfd src/upf/open5gs-upfd \
-            src/hss/open5gs-hssd tests/unit/unit
+            src/hss/open5gs-hssd src/amf/open5gs-amfd src/nrf/open5gs-nrfd \
+            src/sepp/open5gs-seppd tests/unit/unit
           meson test -C build --suite unit --list
       - name: Unit regressions
         run: meson test -C build --suite unit --print-errorlogs
