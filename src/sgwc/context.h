@@ -73,6 +73,17 @@ typedef struct sgwc_ue_s {
 } sgwc_ue_t;
 
 #define SGWC_SESS(pfcp_sess) ogs_container_of(pfcp_sess, sgwc_sess_t, pfcp)
+/* S1 relocation reserves an SGW leg before switching the P-GW.
+ * UNCERTAIN means an activation request might have reached the P-GW;
+ * do not forward a PDN deletion based on that ambiguous outcome. */
+typedef enum {
+    SGWC_S1_RELOCATION_NONE = 0,
+    SGWC_S1_RELOCATION_PREPARING,
+    SGWC_S1_RELOCATION_STAGED,
+    SGWC_S1_RELOCATION_ACTIVATING,
+    SGWC_S1_RELOCATION_UNCERTAIN
+} sgwc_s1_relocation_state_t;
+
 typedef struct sgwc_sess_s {
     ogs_lnode_t     lnode;                  /* A node of list_t */
     ogs_pool_id_t   id;
@@ -88,6 +99,9 @@ typedef struct sgwc_sess_s {
 
     /* APN Configuration */
     ogs_session_t   session;
+
+    sgwc_s1_relocation_state_t s1_relocation;
+    ogs_pool_id_t s1_activation_xact_id;
 
     /* PDN Address Allocation (PAA) */
     ogs_paa_t       paa;
