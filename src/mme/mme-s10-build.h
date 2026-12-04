@@ -75,4 +75,15 @@ int mme_s10_decode_forward_relocation_response(
         const ogs_gtp2_forward_relocation_response_t *rsp, uint8_t ebi,
         mme_s10_admission_t *admission);
 
+/* Local allocation only, after peer and subscriber authorization.
+ * Does not register an IMSI in the active hash, send S11 or S1AP, or
+ * transfer ownership of the old PDN. Caller owns the provisional UE. */
+mme_ue_t *mme_s10_allocate_target_ue(
+        const ogs_gtp2_forward_relocation_request_t *req,
+        mme_enb_t *enb, const ogs_eps_tai_t *tai,
+        mme_s10_pdn_snapshot_t *snapshot);
+
+/* Only valid BEFORE any S11 resource allocation or S1AP transmission. */
+void mme_s10_discard_unstaged_target_ue(mme_ue_t *ue);
+
 #endif
