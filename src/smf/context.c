@@ -1710,6 +1710,10 @@ smf_sess_t *smf_sess_add_by_gtp2_message(ogs_gtp2_message_t *message)
     }
 
     sess = smf_sess_find_by_apn(smf_ue, apn, req->rat_type.u8);
+    if (sess && sess->sgw_relocation.state != SMF_SGW_RELOCATION_NONE) {
+        ogs_warn("Rejecting replacement CSR during unresolved SGW relocation");
+        return NULL;
+    }
     if (sess) {
         ogs_info("OLD Session Will Release [IMSI:%s,APN:%s]",
                 smf_ue->imsi_bcd, sess->session.name);
