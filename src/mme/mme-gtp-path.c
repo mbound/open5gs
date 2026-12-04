@@ -22,6 +22,7 @@
 #include "mme-event.h"
 #include "mme-gn-build.h"
 #include "mme-gtp-path.h"
+#include "mme-s10-handler.h"
 #include "mme-path.h"
 #include "s1ap-path.h"
 #include "mme-s11-build.h"
@@ -711,6 +712,15 @@ void mme_gtp_send_release_all_ue_in_enb(mme_enb_t *enb, int action)
     ogs_list_for_each_safe(&enb->enb_ue_list, next, enb_ue) {
         mme_ue = mme_ue_find_by_id(enb_ue->mme_ue_id);
 
+        if (mme_ue && mme_ue->s10.state != MME_S10_TARGET_NONE) {
+            enb_ue_deassociate_mme_ue(enb_ue, mme_ue);
+            enb_ue_remove(enb_ue);
+            if (mme_ue->s10.state == MME_S10_TARGET_ROLLED_BACK)
+                mme_ue_remove(mme_ue);
+            else
+                mme_s10_target_abort(mme_ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+            continue;
+        }
         if (mme_ue) {
             if (action == OGS_GTP_RELEASE_S1_CONTEXT_REMOVE_BY_LO_CONNREFUSED) {
                 /*
