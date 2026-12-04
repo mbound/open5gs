@@ -5170,34 +5170,52 @@ void sgw_ue_source_deassociate_target(sgw_ue_t *sgw_ue)
     }
 }
 
-mme_sess_t *mme_sess_add(mme_ue_t *mme_ue, uint8_t pti)
+static mme_bearer_t *bearer_add_with_ebi(mme_sess_t *sess, uint8_t ebi);
+
+/* An existing PDN has no ongoing NAS procedure transaction. Use
+ * PTI=unassigned for imported sessions rather than fabricating a PTI. */
+static mme_sess_t *sess_add_internal(mme_ue_t *mme_ue, uint8_t pti,
+        uint8_t ebi)
 {
-    mme_sess_t *sess = NULL;
-    mme_bearer_t *bearer = NULL;
+    mme_sess_t *sess;
+    mme_bearer_t *bearer;
 
     ogs_assert(mme_ue);
-    ogs_assert(pti != OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED);
-
     ogs_pool_id_calloc(&mme_sess_pool, &sess);
-    ogs_assert(sess);
+    if (!sess)
+        return NULL;
 
     ogs_list_init(&sess->bearer_list);
-
     sess->mme_ue_id = mme_ue->id;
     sess->pti = pti;
-    /* Explicit for clarity: OGS_INVALID_POOL_ID happens to be 0, so the
-     * pool calloc already guarantees this, but the DNS selection code
-     * depends on it and must not break if the constant ever changes. */
     sess->dns_id = OGS_INVALID_POOL_ID;
 
-    bearer = mme_bearer_add(sess);
-    ogs_assert(bearer);
+    bearer = bearer_add_with_ebi(sess, ebi);
+    if (!bearer) {
+        ogs_pool_id_free(&mme_sess_pool, sess);
+        return NULL;
+    }
 
     ogs_list_add(&mme_ue->sess_list, sess);
-
     stats_add_mme_session();
-
     return sess;
+}
+
+mme_sess_t *mme_sess_add(mme_ue_t *mme_ue, uint8_t pti)
+{
+    ogs_assert(pti != OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED);
+    /* Keep existing callers' allocation contract unchanged. */
+    mme_sess_t *sess = sess_add_internal(mme_ue, pti, INVALID_EPS_BEARER_ID);
+    ogs_assert(sess);
+    return sess;
+}
+
+mme_sess_t *mme_sess_add_for_relocation(mme_ue_t *mme_ue, uint8_t ebi)
+{
+    if (!mme_ue || ebi < MIN_EPS_BEARER_ID || ebi > MAX_EPS_BEARER_ID)
+        return NULL;
+    return sess_add_internal(mme_ue,
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, ebi);
 }
 
 void mme_sess_remove(mme_sess_t *sess)
@@ -5345,7 +5363,7 @@ unsigned int mme_sess_count(const mme_ue_t *mme_ue)
     return count;
 }
 
-mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
+static mme_bearer_t *bearer_add_with_ebi(mme_sess_t *sess, uint8_t ebi)
 {
     mme_event_t e;
 
@@ -5357,7 +5375,8 @@ mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
     ogs_assert(mme_ue);
 
     ogs_pool_id_calloc(&mme_bearer_pool, &bearer);
-    ogs_assert(bearer);
+    if (!bearer)
+        return NULL;
 
     ogs_list_init(&bearer->update.xact_list);
 
@@ -5365,11 +5384,16 @@ mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
      * Allocate a new EBI from the UE bitmap.
      * If all EBIs are exhausted, reject bearer creation.
      */
-    bearer->ebi = mme_ebi_alloc(mme_ue);
+    if (ebi == INVALID_EPS_BEARER_ID)
+        bearer->ebi = mme_ebi_alloc(mme_ue);
+    else if (mme_ebi_reserve(mme_ue, ebi) == OGS_OK)
+        bearer->ebi = ebi;
+    else
+        bearer->ebi = INVALID_EPS_BEARER_ID;
     if (bearer->ebi == INVALID_EPS_BEARER_ID) {
         ogs_error("Bearer add failed: EBI pool exhausted (IMSI=%s)",
                 mme_ue->imsi_bcd);
-        ogs_pool_free(&mme_bearer_pool, bearer);
+        ogs_pool_id_free(&mme_bearer_pool, bearer);
         return NULL;
     }
 
@@ -5387,6 +5411,12 @@ mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
     bearer->t3489.timer = ogs_timer_add(
             ogs_app()->timer_mgr, mme_timer_t3489_expire,
             OGS_UINT_TO_POINTER(bearer->id));
+    if (!bearer->t3489.timer) {
+        ogs_list_remove(&sess->bearer_list, bearer);
+        ogs_expect(OGS_OK == mme_ebi_free(mme_ue, bearer->ebi));
+        ogs_pool_id_free(&mme_bearer_pool, bearer);
+        return NULL;
+    }
     bearer->t3489.pkbuf = NULL;
 
     memset(&e, 0, sizeof(e));
@@ -5394,6 +5424,11 @@ mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
     ogs_fsm_init(&bearer->sm, esm_state_initial, esm_state_final, &e);
 
     return bearer;
+}
+
+mme_bearer_t *mme_bearer_add(mme_sess_t *sess)
+{
+    return bearer_add_with_ebi(sess, INVALID_EPS_BEARER_ID);
 }
 
 void mme_bearer_remove(mme_bearer_t *bearer)
