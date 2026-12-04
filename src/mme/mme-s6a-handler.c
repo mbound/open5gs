@@ -164,6 +164,24 @@ uint8_t mme_s6a_handle_ula(
             return OGS_NAS_EMM_CAUSE_NO_EPS_BEARER_CONTEXT_ACTIVATED;
         }
 
+        if (mme_ue->s10_location_update_pending) {
+            mme_sess_t *sess = mme_sess_first(mme_ue);
+            enb_ue_t *ran = enb_ue_find_by_id(mme_ue->enb_ue_id);
+            if (!sess || !sess->session || !ran ||
+                    !mme_session_find_by_apn(mme_ue, sess->session->name))
+                return OGS_NAS_EMM_CAUSE_EPS_SERVICES_NOT_ALLOWED;
+            mme_ue->s10_location_update_pending = false;
+            mme_ue->s10_location_update_inflight = false;
+            /* Connected-mode handover already established E-RABs:
+             * preserve the TAU's originally selected S1AP procedure. */
+            if (mme_ue->tracking_area_update_request_presencemask &
+                    OGS_NAS_EPS_TRACKING_AREA_UPDATE_REQUEST_EPS_BEARER_CONTEXT_STATUS_PRESENT)
+                mme_send_delete_session_or_tau_accept(ran, mme_ue);
+            else
+                mme_send_tau_accept_and_check_release(ran, mme_ue);
+            return OGS_NAS_EMM_CAUSE_REQUEST_ACCEPTED;
+        }
+
         /* Determine S1AP procedure and store it for reuse */
         mme_ue->tracking_area_update_accept_proc =
             S1AP_ProcedureCode_id_InitialContextSetup;
