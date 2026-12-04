@@ -552,6 +552,10 @@ struct mme_ue_s {
     } s10_source;
     bool s10_location_update_pending;
     bool s10_location_update_inflight;
+    uint32_t s10_location_update_flags;
+    ogs_pkbuf_t *s10_early_tau;
+    uint8_t s10_early_tau_nas_type;
+    ogs_pool_id_t s10_early_tau_enb_id;
 
     struct {
 #define MME_EPS_TYPE_ATTACH_REQUEST                 1
