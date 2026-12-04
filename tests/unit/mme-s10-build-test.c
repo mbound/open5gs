@@ -324,11 +324,80 @@ done:
     ogs_free(msg);
 }
 
+static void s10_sgw_preparation_response_test(abts_case *tc, void *data)
+{
+    ogs_gtp2_message_t *msg = ogs_calloc(1, sizeof(*msg));
+    mme_s10_pdn_snapshot_t pdn = {0};
+    mme_s10_sgw_preparation_t prepared = {0};
+    ogs_gtp2_f_teid_t s11 = {0}, s1u = {0};
+    ogs_gtp2_cause_t cause = {0};
+    ogs_paa_t paa = {0};
+    ogs_ip_t ip = {0};
+    int s11_len, s1u_len;
+    ogs_gtp2_create_session_response_t *r;
+    ogs_gtp2_tlv_bearer_context_t *b;
+    ABTS_PTR_NOTNULL(tc, msg);
+    if (!msg) return;
+    r = &msg->create_session_response;
+    b = &r->bearer_contexts_created[0];
+    pdn.ebi = 7;
+    pdn.ipv4_address = htobe32(0x0a140a14);
+    ip.ipv4 = 1;
+    ip.addr = htobe32(0xc0000201);
+    s11.interface_type = OGS_GTP2_F_TEID_S11_S4_SGW_GTP_C;
+    s11.teid = htobe32(0x12345678);
+    s1u.interface_type = OGS_GTP2_F_TEID_S1_U_SGW_GTP_U;
+    s1u.teid = htobe32(0x11223344);
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_gtp2_ip_to_f_teid(&ip, &s11, &s11_len));
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_gtp2_ip_to_f_teid(&ip, &s1u, &s1u_len));
+    cause.value = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+    r->cause.presence = b->cause.presence = 1;
+    r->cause.data = b->cause.data = &cause;
+    r->cause.len = b->cause.len = sizeof(cause);
+    r->sender_f_teid_for_control_plane.presence = 1;
+    r->sender_f_teid_for_control_plane.data = &s11;
+    r->sender_f_teid_for_control_plane.len = s11_len;
+    b->presence = b->eps_bearer_id.presence = 1;
+    b->eps_bearer_id.u8 = pdn.ebi;
+    b->s1_u_enodeb_f_teid.presence = 1;
+    b->s1_u_enodeb_f_teid.data = &s1u;
+    b->s1_u_enodeb_f_teid.len = s1u_len;
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    ABTS_INT_EQUAL(tc, 0x12345678, prepared.s11_teid);
+    ABTS_INT_EQUAL(tc, 0x11223344, prepared.s1u_teid);
+    b->eps_bearer_id.u8 = 5;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    b->eps_bearer_id.u8 = 7;
+    paa.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    paa.addr = pdn.ipv4_address;
+    r->pdn_address_allocation.presence = 1;
+    r->pdn_address_allocation.data = &paa;
+    r->pdn_address_allocation.len = OGS_PAA_IPV4_LEN;
+    ABTS_INT_EQUAL(tc, OGS_OK,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    paa.addr ^= htobe32(1);
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    paa.addr = pdn.ipv4_address;
+    b->s1_u_enodeb_f_teid.len--;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    b->s1_u_enodeb_f_teid.len++;
+    r->bearer_contexts_created[1].presence = 1;
+    ABTS_INT_EQUAL(tc, OGS_ERROR,
+            mme_s10_decode_sgw_preparation_response(r, &pdn, &prepared));
+    ABTS_INT_EQUAL(tc, 0x12345678, prepared.s11_teid);
+    ogs_free(msg);
+}
+
 abts_suite *test_mme_s10_build(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
     abts_run_test(suite, s10_forward_relocation_body_test, NULL);
     abts_run_test(suite, s10_sgw_preparation_body_test, NULL);
     abts_run_test(suite, s10_positive_admission_test, NULL);
+    abts_run_test(suite, s10_sgw_preparation_response_test, NULL);
     return suite;
 }
