@@ -210,7 +210,8 @@ sgwc_ue_t *sgwc_ue_add_by_message(ogs_gtp2_message_t *message)
      *   the message is received with a TEID not set to zero in the header.
      */
     sgwc_ue = sgwc_ue_find_by_imsi(req->imsi.data, req->imsi.len);
-    if (sgwc_ue && req->bearer_contexts_to_be_created[0].
+    if (sgwc_ue && !ogs_list_empty(&sgwc_ue->sess_list) &&
+            req->bearer_contexts_to_be_created[0].
             s5_s8_u_pgw_f_teid.presence) {
         /* A relocation must not destroy a live UE on the same SGW.
          * The initial inter-PLMN profile uses distinct source/target SGWs. */
