@@ -141,7 +141,8 @@ void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause)
             ue->s10.state == MME_S10_TARGET_ROLLED_BACK ||
             ue->s10.state == MME_S10_TARGET_SGW_ABORT_PENDING)
         return;
-    if (ue->s10.state == MME_S10_TARGET_COMPLETE_PENDING ||
+    if (ue->s10.radio_executed ||
+            ue->s10.state == MME_S10_TARGET_COMPLETE_PENDING ||
             ue->s10.state == MME_S10_TARGET_ACTIVATING) {
         /* After radio execution the P-GW path might already have moved. */
         ue->s10.state = MME_S10_TARGET_UNCERTAIN;
@@ -516,6 +517,8 @@ bool mme_s10_target_notify(enb_ue_t *ran, uint32_t enb_ue_id,
         return false;
     if (ue->s10.state != MME_S10_TARGET_COMMAND_READY)
         return true;
+    if (ran->enb_ue_s1ap_id == enb_ue_id)
+        ue->s10.radio_executed = true;
     if (ran->enb_ue_s1ap_id != enb_ue_id || !tai || !cgi ||
             tai->pLMNidentity.size != OGS_PLMN_ID_LEN ||
             tai->tAC.size != sizeof(reported.tac) ||
