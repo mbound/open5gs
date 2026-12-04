@@ -200,6 +200,19 @@ void sgwc_sxa_handle_session_establishment_response(
         ogs_error("GTP transaction(S11) has already been removed [%d]",
                 pfcp_xact->assoc_xact_id);
         ogs_pfcp_xact_commit(pfcp_xact);
+        if (sess && sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING &&
+                pfcp_rsp->cause.presence &&
+                pfcp_rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED &&
+                pfcp_rsp->up_f_seid.presence && pfcp_rsp->up_f_seid.data &&
+                pfcp_rsp->up_f_seid.len >= 9) {
+            up_f_seid = pfcp_rsp->up_f_seid.data;
+            sess->sgwu_sxa_seid = be64toh(up_f_seid->seid);
+            if (sess->sgwu_sxa_seid) {
+                sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
+                ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
+                            sess, OGS_INVALID_POOL_ID, NULL));
+            }
+        }
         return;
     }
 
@@ -212,7 +225,8 @@ void sgwc_sxa_handle_session_establishment_response(
         cause_value = OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND;
     }
 
-    if (pfcp_rsp->up_f_seid.presence == 0) {
+    if (!pfcp_rsp->up_f_seid.presence || !pfcp_rsp->up_f_seid.data ||
+            pfcp_rsp->up_f_seid.len < 9) {
         ogs_error("No UP F-SEID");
         cause_value = OGS_GTP2_CAUSE_MANDATORY_IE_MISSING;
     }
@@ -284,6 +298,22 @@ void sgwc_sxa_handle_session_establishment_response(
         ogs_gtp_send_error_message(
                 s11_xact, sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
                 OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE, cause_value);
+        if (sess && sess->s1_relocation == SGWC_S1_RELOCATION_PREPARING) {
+            if (pfcp_rsp->cause.presence &&
+                    pfcp_rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+                sgwc_sess_remove(sess);
+            } else if (pfcp_rsp->up_f_seid.presence &&
+                    pfcp_rsp->up_f_seid.data &&
+                    pfcp_rsp->up_f_seid.len >= 9) {
+                up_f_seid = pfcp_rsp->up_f_seid.data;
+                sess->sgwu_sxa_seid = be64toh(up_f_seid->seid);
+                if (sess->sgwu_sxa_seid) {
+                    sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
+                    ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
+                                sess, OGS_INVALID_POOL_ID, NULL));
+                }
+            }
+        }
         return;
     }
 
@@ -375,6 +405,7 @@ void sgwc_sxa_handle_session_establishment_response(
                     sgwc_ue ? sgwc_ue->mme_s11_teid : 0,
                     OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
                     OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+            sess->s1_relocation = SGWC_S1_RELOCATION_CANCELING;
             ogs_expect(OGS_OK == sgwc_pfcp_send_session_deletion_request(
                         sess, OGS_INVALID_POOL_ID, NULL));
             return;
@@ -1607,6 +1638,23 @@ void sgwc_sxa_handle_session_deletion_response(
     gtp_xact = ogs_gtp_xact_find_by_id(pfcp_xact->assoc_xact_id);
 
     ogs_pfcp_xact_commit(pfcp_xact);
+
+    if (sess && sess->s1_relocation == SGWC_S1_RELOCATION_CANCELING) {
+        /* A retry after a lost PFCP response may find the SGW-U leg
+         * already gone. That is a successful local cancellation. */
+        if (pfcp_rsp->cause.presence &&
+                pfcp_rsp->cause.u8 == OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND)
+            cause_value = OGS_GTP2_CAUSE_REQUEST_ACCEPTED;
+        sgwc_ue = sgwc_ue_find_by_id(sess->sgwc_ue_id);
+        if (gtp_xact && sgwc_ue &&
+                gtp_xact->id == sess->s1_cancel_xact_id)
+            ogs_gtp_send_error_message(gtp_xact, sgwc_ue->mme_s11_teid,
+                    OGS_GTP2_DELETE_SESSION_RESPONSE_TYPE, cause_value);
+        sess->s1_cancel_xact_id = OGS_INVALID_POOL_ID;
+        if (cause_value == OGS_GTP2_CAUSE_REQUEST_ACCEPTED)
+            sgwc_sess_remove(sess);
+        return;
+    }
 
     if (!gtp_message) goto cleanup;
 
