@@ -4,6 +4,10 @@
  */
 #include "mme-s10-handler.h"
 #include "mme-s10-source.h"
+#include "s1ap-build.h"
+#include "s1ap-path.h"
+#include "mme-s11-build.h"
+#include "mme-timer.h"
 
 /* A response's TEID is the sender's control-plane TEID, NOT the TEID in
  * the incoming GTP-C header. Zero is used if no valid sender F-TEID is
@@ -62,6 +66,368 @@ static uint8_t forward_relocation_preflight(
     /* No successful response until subscriber/roaming authorization,
      * target UE allocation, SGW staging and eNB admission are connected. */
     return OGS_GTP2_CAUSE_SERVICE_NOT_SUPPORTED;
+}
+
+
+/* Do not use the generic S11 timeout or response paths: they can delete
+ * the retained P-GW PDN. The only permissible rollback is SGW-local. */
+static void target_timeout(ogs_gtp_xact_t *xact, void *data);
+
+static mme_ue_t *target_for_s11(ogs_gtp_xact_t *xact)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    sgw_ue_t *sgw;
+    if (!ue || ue->s10.s11_xact_id != xact->id ||
+            ue->mme_s11_teid != xact->local_teid)
+        return NULL;
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    return sgw && sgw->gnode == xact->gnode ? ue : NULL;
+}
+
+static ogs_gtp_xact_t *target_fr(mme_ue_t *ue)
+{
+    ogs_gtp_xact_t *xact = ogs_gtp_xact_find_by_id(ue->s10.fr_xact_id);
+    if (!xact || xact->gnode != ue->s10.peer ||
+            xact->xid != ue->s10.fr_xid ||
+            xact->org != OGS_GTP_REMOTE_ORIGINATOR ||
+            xact->seq[0].type != OGS_GTP2_FORWARD_RELOCATION_REQUEST_TYPE ||
+            xact->step != 1)
+        return NULL;
+    return xact;
+}
+
+static void reject_target(mme_ue_t *ue, uint8_t cause)
+{
+    ogs_gtp_xact_t *xact = target_fr(ue);
+    ue->s10.fr_xact_id = OGS_INVALID_POOL_ID;
+    if (xact)
+        ogs_gtp2_send_error_message(xact, ue->s10.remote_teid,
+                OGS_GTP2_FORWARD_RELOCATION_RESPONSE_TYPE, cause);
+}
+
+static void finish_rollback(mme_ue_t *ue)
+{
+    enb_ue_t *ran = enb_ue_find_by_id(ue->enb_ue_id);
+    if (ran && ran->enb_ue_s1ap_id != INVALID_UE_S1AP_ID) {
+        /* Local UE teardown only after target SGW deletion is confirmed. */
+        if (s1ap_send_ue_context_release_command(ran,
+                    S1AP_Cause_PR_radioNetwork,
+                    S1AP_CauseRadioNetwork_handover_cancelled,
+                    S1AP_UE_CTX_REL_UE_CONTEXT_REMOVE, 0) == OGS_OK)
+            return;
+    }
+    if (ran) {
+        enb_ue_deassociate_mme_ue(ran, ue);
+        enb_ue_remove(ran);
+    }
+    mme_ue_remove(ue);
+}
+
+void mme_s10_target_abort(mme_ue_t *ue, uint8_t cause)
+{
+    sgw_ue_t *sgw;
+    mme_sess_t *sess;
+    enb_ue_t *ran;
+    ogs_gtp2_header_t h = {0};
+    ogs_gtp_xact_t *xact;
+    ogs_pkbuf_t *packet;
+
+    if (!ue || ue->s10.state == MME_S10_TARGET_NONE ||
+            ue->s10.state == MME_S10_TARGET_CANCEL_PENDING)
+        return;
+    reject_target(ue, cause);
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    if (ran)
+        ogs_timer_stop(ran->t_s1_holding);
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    sess = mme_sess_first(ue);
+    if (!sgw || !sgw->sgw_s11_teid || !sess) {
+        /* A lost CSR response may mean the SGW allocated resources.
+         * Retain the context and quarantine the IMSI rather than guessing. */
+        ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+        ogs_error("S10 target preparation outcome unknown; IMSI quarantined");
+        return;
+    }
+    packet = mme_s11_build_delete_session_request(
+            OGS_GTP2_DELETE_SESSION_REQUEST_TYPE, sess,
+            OGS_GTP_DELETE_IN_S10_ROLLBACK);
+    if (!packet)
+        goto uncertain;
+    h.type = OGS_GTP2_DELETE_SESSION_REQUEST_TYPE;
+    h.teid = sgw->sgw_s11_teid;
+    xact = ogs_gtp_xact_local_create(sgw->gnode, &h, packet,
+            target_timeout, OGS_UINT_TO_POINTER(ue->id));
+    if (!xact)
+        goto uncertain;
+    xact->delete_action = OGS_GTP_DELETE_IN_S10_ROLLBACK;
+    xact->local_teid = ue->mme_s11_teid;
+    ue->s10.s11_xact_id = xact->id;
+    ue->s10.state = MME_S10_TARGET_CANCEL_PENDING;
+    if (ogs_gtp_xact_commit(xact) == OGS_OK)
+        return;
+uncertain:
+    ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+    ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
+    ogs_error("S10 scoped rollback not confirmed; retaining target context");
+}
+
+static void target_timeout(ogs_gtp_xact_t *xact, void *data)
+{
+    mme_ue_t *ue = target_for_s11(xact);
+    if (!ue)
+        return;
+    ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
+    reject_target(ue, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
+    ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+    ogs_error("S10 target S11 timeout; retained provisional context");
+}
+
+static bool trusted_preparation_peer(ogs_gtp_node_t *gnode,
+        const ogs_gtp2_forward_relocation_request_t *req)
+{
+    mme_s10_peer_t *peer = mme_s10_peer_find_by_addr(&gnode->addr);
+    ogs_gtp2_f_teid_t f = {0};
+    ogs_ip_t ip = {0}, remote = {0};
+    ogs_nas_plmn_id_t nas;
+    ogs_plmn_id_t plmn;
+    int i;
+    if (!peer || &peer->gnode != gnode || !peer->prepare_only ||
+            !req->serving_network.presence || !req->serving_network.data ||
+            req->serving_network.len != OGS_PLMN_ID_LEN ||
+            !req->sender_s_f_teid_for_control_plane.data ||
+            req->sender_s_f_teid_for_control_plane.len != OGS_GTP2_F_TEID_IPV4_LEN)
+        return false;
+    memcpy(&f, req->sender_s_f_teid_for_control_plane.data,
+            req->sender_s_f_teid_for_control_plane.len);
+    if (ogs_gtp2_f_teid_to_ip(&f, &ip) != OGS_OK ||
+            ogs_sockaddr_to_ip(&gnode->addr, NULL, &remote) != OGS_OK ||
+            !ip.ipv4 || !remote.ipv4 || ip.addr != remote.addr)
+        return false;
+    memcpy(&nas, req->serving_network.data, sizeof(nas));
+    ogs_nas_to_plmn_id(&plmn, &nas);
+    for (i = 0; i < peer->num_of_tai; i++)
+        if (!memcmp(&peer->tai[i].plmn_id, &plmn, OGS_PLMN_ID_LEN))
+            return true;
+    return false;
+}
+
+static int begin_target_preparation(ogs_gtp_xact_t *fr,
+        const ogs_gtp2_forward_relocation_request_t *req)
+{
+    ogs_eps_tai_t tai;
+    uint32_t enb_id;
+    mme_enb_t *enb;
+    mme_ue_t *ue;
+    enb_ue_t *ran;
+    sgw_ue_t *sgw;
+    mme_s10_pdn_snapshot_t pdn;
+    ogs_ip_t local = {0};
+    ogs_gtp2_ue_timezone_t timezone = {0};
+    struct timeval now;
+    struct tm tm;
+    const uint8_t *fcause = req->s1_ap_cause.data;
+    ogs_gtp2_header_t h = {0};
+    ogs_gtp_xact_t *xact;
+    ogs_pkbuf_t *packet;
+    OCTET_STRING_t container = {0};
+
+    if (!trusted_preparation_peer(fr->gnode, req) ||
+            mme_s10_parse_macro_target(&req->target_identification,
+                &tai, &enb_id) != OGS_OK ||
+            !ogs_gtp_self()->gtpc_addr ||
+            ogs_sockaddr_to_ip(ogs_gtp_self()->gtpc_addr, NULL, &local) != OGS_OK)
+        return OGS_ERROR;
+    enb = mme_enb_find_by_enb_id(enb_id);
+    ue = mme_s10_allocate_target_ue(req, enb, &tai, &pdn);
+    if (!ue)
+        return OGS_ERROR;
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    if (!ran || !sgw || !sgw->gnode || !ue->ambr.uplink || !ue->ambr.downlink)
+        goto local_failure;
+    /* This profile always relocates SGW; never stage on the source SGW. */
+    {
+        ogs_gtp2_f_teid_t old = {0};
+        ogs_ip_t old_ip = {0}, target_ip = {0};
+        const ogs_gtp2_tlv_f_teid_t *ie =
+            &req->sgw_s11_s4_ip_address_and_teid_for_control_plane;
+        memcpy(&old, ie->data, ie->len);
+        if (ogs_gtp2_f_teid_to_ip(&old, &old_ip) != OGS_OK ||
+                ogs_sockaddr_to_ip(&sgw->gnode->addr, NULL, &target_ip) != OGS_OK ||
+                !target_ip.ipv4 || old_ip.addr == target_ip.addr)
+            goto local_failure;
+    }
+    container.buf = (uint8_t *)req->e_utran_transparent_container.data + 1;
+    container.size = req->e_utran_transparent_container.len - 1;
+    OGS_ASN_STORE_DATA(&ue->container, &container);
+    ran->handover_type = S1AP_HandoverType_intralte;
+    ue->s10.cause_group = S1AP_Cause_PR_radioNetwork + fcause[0];
+    ue->s10.cause_value = fcause[1];
+    ogs_gettimeofday(&now);
+    ogs_localtime(now.tv_sec, &tm);
+    timezone.timezone = OGS_GTP2_TIME_TO_BCD(labs(tm.tm_gmtoff) / 900);
+    if (tm.tm_gmtoff < 0)
+        timezone.timezone |= 0x08;
+    packet = mme_s10_build_sgw_preparation_request(&pdn,
+            ue->imsi, ue->imsi_len, &tai.plmn_id, &local,
+            ue->mme_s11_teid, &timezone);
+    if (!packet)
+        goto local_failure;
+    h.type = OGS_GTP2_CREATE_SESSION_REQUEST_TYPE;
+    xact = ogs_gtp_xact_local_create(sgw->gnode, &h, packet,
+            target_timeout, OGS_UINT_TO_POINTER(ue->id));
+    if (!xact)
+        goto local_failure;
+    xact->create_action = OGS_GTP_CREATE_IN_S10_PREPARATION;
+    xact->local_teid = ue->mme_s11_teid;
+    ue->s10.peer = fr->gnode;
+    ue->s10.remote_teid = sender_teid(&req->sender_s_f_teid_for_control_plane);
+    ue->s10.fr_xact_id = fr->id;
+    ue->s10.fr_xid = fr->xid;
+    ue->s10.s11_xact_id = xact->id;
+    ue->s10.state = MME_S10_TARGET_SGW_PENDING;
+    if (ogs_gtp_xact_commit(xact) != OGS_OK) {
+        mme_s10_target_abort(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+    }
+    return OGS_OK;
+local_failure:
+    mme_s10_discard_unstaged_target_ue(ue);
+    return OGS_ERROR;
+}
+
+void mme_s10_target_s11_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message)
+{
+    mme_ue_t *ue = target_for_s11(xact);
+    mme_sess_t *sess;
+    mme_bearer_t *bearer;
+    sgw_ue_t *sgw;
+    enb_ue_t *ran;
+    mme_s10_pdn_snapshot_t pdn = {0};
+    mme_s10_sgw_preparation_t prepared;
+    ogs_gtp2_create_session_response_t *rsp = &message->create_session_response;
+    ogs_pkbuf_t *packet;
+    S1AP_Cause_t cause = {0};
+    bool header_matches = ue && message->h.teid == ue->mme_s11_teid;
+    int rv = ogs_gtp_xact_commit(xact);
+    if (!ue || ue->s10.state != MME_S10_TARGET_SGW_PENDING)
+        return;
+    ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
+    sess = mme_sess_first(ue);
+    bearer = sess ? mme_default_bearer_in_sess(sess) : NULL;
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    if (rv != OGS_OK || !header_matches || !bearer || !sgw || !sess)
+        goto failed;
+    pdn.ebi = bearer->ebi;
+    pdn.ipv4_address = sess->paa.addr;
+    pdn.pgw_control_ip = sess->pgw_s5c_ip;
+    pdn.pgw_control_teid = sess->pgw_s5c_teid;
+    pdn.pgw_user_ip = bearer->pgw_s5u_ip;
+    pdn.pgw_user_teid = bearer->pgw_s5u_teid;
+    if (mme_s10_decode_sgw_preparation_response(rsp, &pdn, &prepared) != OGS_OK)
+        goto failed;
+    {
+        ogs_ip_t configured = {0};
+        if (ogs_sockaddr_to_ip(&sgw->gnode->addr, NULL, &configured) != OGS_OK ||
+                !configured.ipv4 || configured.addr != prepared.s11_ip.addr)
+            goto failed;
+    }
+    sgw->sgw_s11_teid = prepared.s11_teid;
+    bearer->sgw_s1u_teid = prepared.s1u_teid;
+    bearer->sgw_s1u_ip = prepared.s1u_ip;
+    if (!ran || !target_fr(ue))
+        goto failed;
+    cause.present = ue->s10.cause_group;
+    cause.choice.radioNetwork = ue->s10.cause_value;
+    /* The existing bearer is EPS-active at the source. Do not promote
+     * target ESM yet: the builder explicitly includes staged bearers. */
+    ue->s10.state = MME_S10_TARGET_RAN_PENDING;
+    packet = s1ap_build_handover_request(ran, &ran->handover_type,
+            &cause, &ue->container);
+    if (!packet || s1ap_send_to_enb_ue(ran, packet) != OGS_OK)
+        goto failed;
+    ogs_timer_start(ran->t_s1_holding, ogs_time_from_sec(5));
+    return;
+failed:
+    mme_s10_target_abort(ue, OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+}
+
+void mme_s10_target_rollback_response(ogs_gtp_xact_t *xact,
+        ogs_gtp2_message_t *message)
+{
+    mme_ue_t *ue = target_for_s11(xact);
+    const ogs_gtp2_tlv_cause_t *cause = &message->delete_session_response.cause;
+    uint8_t value = cause->presence && cause->data && cause->len >= 2 ?
+        ((const uint8_t *)cause->data)[0] : 0;
+    bool header_matches = ue && message->h.teid == ue->mme_s11_teid;
+    int rv = ogs_gtp_xact_commit(xact);
+    if (!ue || ue->s10.state != MME_S10_TARGET_CANCEL_PENDING)
+        return;
+    ue->s10.s11_xact_id = OGS_INVALID_POOL_ID;
+    if (rv == OGS_OK &&
+            ((header_matches && value == OGS_GTP2_CAUSE_REQUEST_ACCEPTED) ||
+             ((header_matches || !message->h.teid) &&
+              value == OGS_GTP2_CAUSE_CONTEXT_NOT_FOUND))) {
+        CLEAR_SESSION_CONTEXT(ue);
+        finish_rollback(ue);
+    } else {
+        ue->s10.state = MME_S10_TARGET_UNCERTAIN;
+        ogs_error("S10 target rollback rejected; retaining provisional UE");
+    }
+}
+
+bool mme_s10_target_s1_timeout(enb_ue_t *ran)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(ran->mme_ue_id);
+    if (!ue || ue->s10.state != MME_S10_TARGET_RAN_PENDING)
+        return false;
+    mme_s10_target_abort(ue, OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
+    return true;
+}
+
+bool mme_s10_target_ran_ack(enb_ue_t *ran, uint32_t enb_ue_id,
+        const struct S1AP_E_RABAdmittedList *admitted,
+        const S1AP_Target_ToSource_TransparentContainer_t *container)
+{
+    mme_ue_t *ue = mme_ue_find_by_id(ran->mme_ue_id);
+    mme_sess_t *sess;
+    mme_bearer_t *bearer;
+    S1AP_E_RABAdmittedItemIEs_t *item;
+    S1AP_E_RABAdmittedItem_t *erab;
+    if (!ue || ue->s10.state == MME_S10_TARGET_NONE)
+        return false;
+    if (ue->s10.state != MME_S10_TARGET_RAN_PENDING)
+        return true;
+    ran->enb_ue_s1ap_id = enb_ue_id;
+    sess = mme_sess_first(ue);
+    bearer = sess ? mme_default_bearer_in_sess(sess) : NULL;
+    if (!bearer || !admitted || OGS_ASN_LIST_COUNT(admitted) != 1 ||
+            !container || !container->buf || !container->size ||
+            container->size > MME_S10_TRANSPARENT_MAX_LEN)
+        goto failed;
+    item = OGS_ASN_LIST_GET(admitted, 0);
+    erab = item ? item->value.choice.E_RABAdmittedItem : NULL;
+    if (!erab || erab->e_RAB_ID != bearer->ebi ||
+            erab->gTP_TEID.size != sizeof(bearer->target_s1u_teid) ||
+            !erab->gTP_TEID.buf ||
+            ogs_asn_BIT_STRING_to_ip(&erab->transportLayerAddress,
+                &bearer->target_s1u_ip) != OGS_OK)
+        goto failed;
+    memcpy(&bearer->target_s1u_teid, erab->gTP_TEID.buf,
+            sizeof(bearer->target_s1u_teid));
+    bearer->target_s1u_teid = be32toh(bearer->target_s1u_teid);
+    if (!bearer->target_s1u_teid || !bearer->target_s1u_ip.ipv4)
+        goto failed;
+    ue->s10.state = MME_S10_TARGET_ADMITTED;
+    ogs_info("S10 preparation-only: target SGW and eNB admitted EBI[%u]", bearer->ebi);
+    /* Until completion/source-retirement exists, reject intentionally,
+     * proving preparation without ever commanding the UE to leave source. */
+    mme_s10_target_abort(ue, OGS_GTP2_CAUSE_SERVICE_NOT_SUPPORTED);
+    return true;
+failed:
+    mme_s10_target_abort(ue, OGS_GTP2_CAUSE_REQUEST_REJECTED_REASON_NOT_SPECIFIED);
+    return true;
 }
 
 void mme_s10_handle_message(
@@ -139,8 +505,13 @@ void mme_s10_handle_message(
     } else if (message->h.type == OGS_GTP2_CONTEXT_ACKNOWLEDGE_TYPE) {
         ogs_gtp_xact_commit(xact);
     } else {
-        if (message->h.type == OGS_GTP2_FORWARD_RELOCATION_REQUEST_TYPE)
+        if (message->h.type == OGS_GTP2_FORWARD_RELOCATION_REQUEST_TYPE) {
             reject_cause = forward_relocation_preflight(message);
+            if (reject_cause == OGS_GTP2_CAUSE_SERVICE_NOT_SUPPORTED &&
+                    begin_target_preparation(xact,
+                        &message->forward_relocation_request) == OGS_OK)
+                return;
+        }
         ogs_warn("S10 mobility type [%d] not enabled; rejecting",
                 message->h.type);
         ogs_gtp2_send_error_message(xact, remote_teid, response_type,
