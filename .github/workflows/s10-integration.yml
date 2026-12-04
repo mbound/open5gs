@@ -1,0 +1,80 @@
+name: S10 two-EPC integration
+
+on:
+  push:
+    branches: [inter-plmn-hr-ho-5g-lte]
+    paths:
+      - 'src/**'
+      - 'lib/**'
+      - 'tests/**'
+      - 'configs/**'
+      - 'subprojects/**'
+      - 'meson.build'
+      - 'meson_options.txt'
+      - '.github/workflows/s10-integration.yml'
+  pull_request:
+    branches: [inter-plmn-hr-ho-5g-lte]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s10-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: S10 ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [prepare, positive]
+    services:
+      mongodb:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' --host 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and lab dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config meson ninja-build cmake flex bison git \
+            libgnutls28-dev libgcrypt-dev libssl-dev libidn-dev \
+            libmongoc-dev libbson-dev libsctp-dev libyaml-dev \
+            libmicrohttpd-dev libcurl4-gnutls-dev libnghttp2-dev \
+            libtins-dev libtalloc-dev libc-ares-dev python3-yaml tcpdump
+      - name: Prepare local TUN
+        run: |
+          sudo ip tuntap add name ogstun mode tun
+          sudo ip addr add 10.45.0.1/16 dev ogstun
+          sudo ip link set ogstun up
+      - name: Configure and compile native test and EPC
+        run: |
+          meson setup build --buildtype=debugoptimized
+          ninja -C build -j4
+      - name: Run real two-EPC integration
+        run: |
+          sudo /usr/bin/python3 tests/transfer/s10-lab.py \
+            --build build --mode ${{ matrix.mode }} --out build/s10-${{ matrix.mode }}
+      - name: Upload test logs and control-plane capture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s10-${{ matrix.mode }}-evidence
+          path: |
+            build/s10-${{ matrix.mode }}/
+            build/meson-logs/
+          if-no-files-found: warn
+          retention-days: 7
