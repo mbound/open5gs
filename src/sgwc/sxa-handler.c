@@ -85,6 +85,22 @@ static void sess_timeout(ogs_gtp_xact_t *xact, void *data)
 
     type = xact->seq[0].type;
 
+    if (sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
+            type == OGS_GTP2_MODIFY_BEARER_REQUEST_TYPE &&
+            sess->s1_s5_xact_id == xact->id) {
+        ogs_gtp_xact_t *s11 = ogs_gtp_xact_find_by_id(
+                sess->s1_activation_xact_id);
+        /* PGW may have switched the path even if the response was lost. */
+        sess->s1_relocation = SGWC_S1_RELOCATION_UNCERTAIN;
+        sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+        sess->s1_s5_xact_id = OGS_INVALID_POOL_ID;
+        if (s11)
+            ogs_gtp_send_error_message(s11, sgwc_ue->mme_s11_teid,
+                    OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+                    OGS_GTP2_CAUSE_REMOTE_PEER_NOT_RESPONDING);
+        return;
+    }
+
     switch (type) {
     case OGS_GTP2_CREATE_SESSION_REQUEST_TYPE:
         ogs_error("[%s] No Create Session Response", sgwc_ue->imsi_bcd);
@@ -491,6 +507,93 @@ void sgwc_sxa_handle_session_establishment_response(
     ogs_expect(rv == OGS_OK);
 }
 
+/* Called only after target S1-U downlink FAR has been established.
+ * TS 23.401 5.5.1.2.2 steps 15-17: switch the existing PGW session
+ * to the prepared SGW, not the eNB endpoint from the S11 request. */
+static int activate_s1_relocation(sgwc_sess_t *sess,
+        ogs_gtp_xact_t *s11, const ogs_gtp2_modify_bearer_request_t *incoming)
+{
+    ogs_gtp2_message_t *message = NULL;
+    ogs_gtp2_modify_bearer_request_t *req;
+    ogs_gtp2_tlv_bearer_context_t *bc;
+    sgwc_bearer_t *bearer;
+    sgwc_tunnel_t *dl;
+    ogs_gtp2_f_teid_t sgw_c = {0}, sgw_u = {0};
+    ogs_gtp_xact_t *s5;
+    ogs_pkbuf_t *packet;
+    int c_len, u_len, rv = OGS_ERROR;
+
+    if (!sess || !s11 || !incoming || !sess->gnode ||
+            !sess->pgw_s5c_teid ||
+            sess->s1_relocation != SGWC_S1_RELOCATION_ACTIVATING ||
+            sess->s1_activation_xact_id != s11->id ||
+            sess->s1_s5_xact_id != OGS_INVALID_POOL_ID ||
+            ogs_list_count(&sess->bearer_list) != 1)
+        return OGS_ERROR;
+
+    bearer = ogs_list_first(&sess->bearer_list);
+    dl = sgwc_dl_tunnel_in_bearer(bearer);
+    if (!dl || !dl->local_teid || (!dl->local_addr && !dl->local_addr6))
+        return OGS_ERROR;
+
+    sgw_c.interface_type = OGS_GTP2_F_TEID_S5_S8_SGW_GTP_C;
+    sgw_c.teid = htobe32(sess->sgw_s5c_teid);
+    sgw_u.interface_type = dl->interface_type;
+    sgw_u.teid = htobe32(dl->local_teid);
+    if (ogs_gtp2_sockaddr_to_f_teid(ogs_gtp_self()->gtpc_addr,
+                ogs_gtp_self()->gtpc_addr6, &sgw_c, &c_len) != OGS_OK ||
+            ogs_gtp2_sockaddr_to_f_teid(dl->local_addr,
+                dl->local_addr6, &sgw_u, &u_len) != OGS_OK)
+        return OGS_ERROR;
+
+    message = ogs_calloc(1, sizeof(*message));
+    if (!message)
+        return OGS_ERROR;
+    message->h.type = OGS_GTP2_MODIFY_BEARER_REQUEST_TYPE;
+    message->h.teid = sess->pgw_s5c_teid;
+    req = &message->modify_bearer_request;
+    req->sender_f_teid_for_control_plane.presence = 1;
+    req->sender_f_teid_for_control_plane.data = &sgw_c;
+    req->sender_f_teid_for_control_plane.len = c_len;
+    req->serving_network.presence = 1;
+    req->serving_network.data = &sess->s1_serving_network;
+    req->serving_network.len = OGS_PLMN_ID_LEN;
+    req->rat_type.presence = 1;
+    req->rat_type.u8 = OGS_GTP2_RAT_TYPE_EUTRAN;
+    req->user_location_information = incoming->user_location_information;
+    req->ue_time_zone = incoming->ue_time_zone;
+
+    bc = &req->bearer_contexts_to_be_modified[0];
+    bc->presence = 1;
+    bc->eps_bearer_id.presence = 1;
+    bc->eps_bearer_id.u8 = bearer->ebi;
+    /* Instance 1 is S5/S8-U SGW in Modify Bearer Request (the
+     * shared generated bearer struct names it s4_u_sgsn_f_teid). */
+    bc->s4_u_sgsn_f_teid.presence = 1;
+    bc->s4_u_sgsn_f_teid.data = &sgw_u;
+    bc->s4_u_sgsn_f_teid.len = u_len;
+
+    packet = ogs_gtp2_build_msg(message);
+    if (!packet)
+        goto done;
+    s5 = ogs_gtp_xact_local_create(sess->gnode, &message->h, packet,
+            sess_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!s5)
+        goto done;
+    s5->local_teid = sess->sgw_s5c_teid;
+    sess->s1_s5_xact_id = s5->id;
+    ogs_gtp_xact_associate(s11, s5);
+    rv = ogs_gtp_xact_commit(s5);
+    /* A failed commit may still have transmitted a datagram. */
+    if (rv != OGS_OK) {
+        sess->s1_relocation = SGWC_S1_RELOCATION_UNCERTAIN;
+        sess->s1_s5_xact_id = OGS_INVALID_POOL_ID;
+    }
+done:
+    ogs_free(message);
+    return rv;
+}
+
 void sgwc_sxa_handle_session_modification_response(
         sgwc_sess_t *sess, ogs_pfcp_xact_t *pfcp_xact,
         ogs_gtp2_message_t *recv_message,
@@ -660,6 +763,16 @@ void sgwc_sxa_handle_session_modification_response(
     }
 
     if (cause_value != OGS_GTP2_CAUSE_REQUEST_ACCEPTED) {
+        if (sess && sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING &&
+                sess->s1_activation_xact_id == pfcp_xact->assoc_xact_id &&
+                (flags & OGS_PFCP_MODIFY_ACTIVATE) &&
+                (flags & OGS_PFCP_MODIFY_DL_ONLY) &&
+                sess->s1_s5_xact_id == OGS_INVALID_POOL_ID) {
+            /* No S5/S8 activation has been sent. Permit retry or local
+             * cancellation, preserving the source P-GW path. */
+            sess->s1_relocation = SGWC_S1_RELOCATION_STAGED;
+            sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+        }
         /*
          * You should not change the following order to support
          * OGS_PFCP_MODIFY_REMOVE|OGS_PFCP_MODIFY_CREATE.
@@ -1255,6 +1368,22 @@ void sgwc_sxa_handle_session_modification_response(
                     gtp_req->indication_flags.len) {
                     indication = gtp_req->indication_flags.data;
                 }
+
+                if (sess->s1_relocation == SGWC_S1_RELOCATION_ACTIVATING) {
+                    rv = activate_s1_relocation(sess, s11_xact, gtp_req);
+                    if (rv != OGS_OK) {
+                        if (sess->s1_relocation != SGWC_S1_RELOCATION_UNCERTAIN)
+                            sess->s1_relocation = SGWC_S1_RELOCATION_STAGED;
+                        sess->s1_activation_xact_id = OGS_INVALID_POOL_ID;
+                        ogs_gtp_send_error_message(s11_xact,
+                                sgwc_ue->mme_s11_teid,
+                                OGS_GTP2_MODIFY_BEARER_RESPONSE_TYPE,
+                                OGS_GTP2_CAUSE_SYSTEM_FAILURE);
+                    }
+                    return;
+                }
+                if (sess->s1_relocation != SGWC_S1_RELOCATION_NONE)
+                    return; /* Late or superseded PFCP response */
 
                 if (indication && indication->handover_indication) {
                     recv_message->h.type = OGS_GTP2_MODIFY_BEARER_REQUEST_TYPE;
