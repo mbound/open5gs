@@ -600,3 +600,90 @@ int mme_s10_decode_forward_relocation_response(
     *admission = out;
     return OGS_OK;
 }
+
+void mme_s10_discard_unstaged_target_ue(mme_ue_t *ue)
+{
+    enb_ue_t *ran;
+    sgw_ue_t *sgw;
+    if (!ue)
+        return;
+    sgw = sgw_ue_find_by_id(ue->sgw_ue_id);
+    /* After an S11 request is sent, a transaction-aware cancellation
+     * path is required even before the remote TEID is learned. */
+    ogs_assert(!sgw || !sgw->sgw_s11_teid);
+    ran = enb_ue_find_by_id(ue->enb_ue_id);
+    if (ran) {
+        ogs_assert(ran->enb_ue_s1ap_id == INVALID_UE_S1AP_ID);
+        enb_ue_deassociate_mme_ue(ran, ue);
+        enb_ue_remove(ran);
+    }
+    memset(ue->kasme, 0, sizeof(ue->kasme));
+    memset(ue->nh, 0, sizeof(ue->nh));
+    memset(ue->knas_int, 0, sizeof(ue->knas_int));
+    memset(ue->knas_enc, 0, sizeof(ue->knas_enc));
+    mme_ue_remove(ue);
+}
+
+mme_ue_t *mme_s10_allocate_target_ue(
+        const ogs_gtp2_forward_relocation_request_t *req,
+        mme_enb_t *enb, const ogs_eps_tai_t *tai,
+        mme_s10_pdn_snapshot_t *snapshot)
+{
+    char imsi[OGS_MAX_IMSI_BCD_LEN + 1];
+    mme_s10_pdn_snapshot_t pdn;
+    enb_ue_t *ran;
+    mme_ue_t *ue, *existing;
+    int i;
+
+    if (!req || !enb || !tai || !snapshot ||
+            !enb->state.s1_setup_success || !enb->enb_id_presence ||
+            !same_plmn(&enb->plmn_id, &tai->plmn_id) ||
+            mme_find_served_tai(tai) < 0 ||
+            mme_s10_preflight_forward_relocation(req, tai,
+                enb->enb_id) != OGS_OK ||
+            mme_s10_decode_imsi(req->imsi.data, req->imsi.len, imsi) != OGS_OK ||
+            mme_s10_decode_ipv4_pdn(
+                &req->mme_sgsn_amf_ue_eps_pdn_connections[0], &pdn) != OGS_OK)
+        return NULL;
+    for (i = 0; i < enb->num_of_supported_ta_list; i++) {
+        const ogs_eps_tai_t *candidate = &enb->supported_ta_list[i];
+        if (candidate->tac == tai->tac &&
+                same_plmn(&candidate->plmn_id, &tai->plmn_id))
+            break;
+    }
+    if (i == enb->num_of_supported_ta_list)
+        return NULL;
+
+    /* Never invoke the ordinary IMSI migration path on an incoming
+     * relocation. That could overwrite an active PDN owner. Include
+     * provisional contexts that have not entered the IMSI hash. */
+    ogs_list_for_each(&mme_self()->mme_ue_list, existing)
+        if (existing->imsi_len &&
+                strcmp(existing->imsi_bcd, imsi) == 0)
+            return NULL;
+
+    ran = enb_ue_add(enb, INVALID_UE_S1AP_ID);
+    if (!ran)
+        return NULL;
+    ran->saved.tai = *tai;
+    ue = mme_ue_add(ran);
+    if (!ue) {
+        enb_ue_remove(ran);
+        return NULL;
+    }
+    enb_ue_associate_mme_ue(ran, ue);
+    ue->tai = *tai;
+    ogs_cpystrn(ue->imsi_bcd, imsi, sizeof(ue->imsi_bcd));
+    memcpy(ue->imsi, req->imsi.data, req->imsi.len);
+    ue->imsi_len = req->imsi.len;
+
+    if (mme_s10_mm_context_decode(ue,
+                req->mme_sgsn_amf_ue_mm_context.data,
+                req->mme_sgsn_amf_ue_mm_context.len) != OGS_OK ||
+            !mme_s10_import_pdn(ue, &pdn)) {
+        mme_s10_discard_unstaged_target_ue(ue);
+        return NULL;
+    }
+    *snapshot = pdn;
+    return ue;
+}
