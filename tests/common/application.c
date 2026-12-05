@@ -90,13 +90,14 @@ static int process_num = 0;
 static void child_main(void *data)
 {
     ogs_proc_t *current = data;
+    const char *name = process_name[current - process];
     FILE *out = ogs_proc_stdout(current);
     char buf[OGS_HUGE_LEN];
     int ret, out_return_code = 0;
 
     ogs_assert(out);
     while (fgets(buf, sizeof(buf), out)) {
-        printf("[%s:%d] %s", current->nf_name, current->index, buf);
+        printf("[%s:%d] %s", name, current->index, buf);
         fflush(stdout);
     }
 
@@ -104,7 +105,7 @@ static void child_main(void *data)
     ogs_assert(ret == OGS_OK);
     if (out_return_code != 0)
         ogs_error("Test NF %s[%d] exited with code %d",
-                current->nf_name, current->index, out_return_code);
+                name, current->index, out_return_code);
     ogs_assert(out_return_code == 0);
 
     ret = ogs_proc_destroy(current);
@@ -123,7 +124,10 @@ ogs_thread_t *test_child_create(const char *name, int index, const char *const a
     current = &process[process_num];
     ogs_cpystrn(process_name[process_num], name,
             sizeof(process_name[process_num]));
-    current->nf_name = process_name[process_num];
+    /* ogs_proc_join() owns and frees nf_name; static metadata is kept
+     * separately for logging and matching after the child has exited. */
+    current->nf_name = ogs_strdup(process_name[process_num]);
+    ogs_assert(current->nf_name);
     current->index = index;
 
     while (i < OGS_ARG_MAX - 1 && argv[i]) {
@@ -170,7 +174,7 @@ void test_child_terminate_with_name(char *name, int index)
     for (i = 0; i < process_num; i++) {
         current = &process[i];
 
-        if (!strcmp(current->nf_name, name) &&
+        if (!strcmp(process_name[i], name) &&
                 current->index == index &&
                 current->stdin_file != 0 &&
                 current->child != 0) {
