@@ -589,6 +589,18 @@ attach/X2/TAU regressions. No successful live S10 run is claimed.
   compile/unit and runtime evidence. Neither live LTE S10 nor new
   inter-PLMN N2 validation is asserted.
 
+#### 17 December 2026 — native two-EPC harness passes all three modes
+
+At `76f35bc54` the harness `tests/transfer/s10-lab.py` passed `prepare`
+(14 GTPv2-C packets, home PGW control TEID retained), `reject` (14
+packets, target admission failure with source traffic surviving) and
+`positive` (36 packets, A→B→A with bidirectional GTP-U echo on both
+legs, driver `BIDIRECTIONAL PASS`). Environment: Ubuntu 24.04 privileged
+container on a 16-vCPU Linux host, local `ogstun`, `mongo:7` on loopback,
+`meson setup --buildtype=debugoptimized`. This is software integration
+evidence with synthetic eNBs; it does not prove radio behaviour, TCP
+continuity or the physical test gates.
+
 #### Tests required before MVP is declared finished
 
 - Positive: A→B handover, B→A reverse handover, same PAA/IP and P-GW
