@@ -241,7 +241,7 @@ services:
     profiles: [ monitoring ]
     restart: unless-stopped
     cpus: 1
-    command: [ --config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=24h ]
+    command: [ --config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=24h, --storage.tsdb.retention.size=10GB ]
     volumes: [ "./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro" ]
     ports: [ "${BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-19190}:9090" ]
     networks: [ sbi-h, sbi-v ]
