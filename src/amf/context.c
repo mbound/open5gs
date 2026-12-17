@@ -129,6 +129,156 @@ static int amf_context_prepare(void)
     return OGS_OK;
 }
 
+/* Strict MCC/MNC parsing: preserve 2- versus 3-digit MNC identity. */
+static bool eplmn_digits(const char *s, size_t min, size_t max)
+{
+    size_t n;
+    if (!s)
+        return false;
+    n = strlen(s);
+    return n >= min && n <= max && strspn(s, "0123456789") == n;
+}
+
+static int eplmn_parse_plmn(ogs_yaml_iter_t *iter, ogs_plmn_id_t *plmn)
+{
+    const char *mcc = NULL, *mnc = NULL;
+    if (ogs_yaml_iter_type(iter) != YAML_MAPPING_NODE)
+        return OGS_ERROR;
+    while (ogs_yaml_iter_next(iter)) {
+        const char *key = ogs_yaml_iter_key(iter);
+        ogs_yaml_iter_t value;
+        ogs_yaml_iter_recurse(iter, &value);
+        if (ogs_yaml_iter_type(&value) != YAML_SCALAR_NODE)
+            return OGS_ERROR;
+        if (!strcmp(key, "mcc") && !mcc)
+            mcc = ogs_yaml_iter_value(&value);
+        else if (!strcmp(key, "mnc") && !mnc)
+            mnc = ogs_yaml_iter_value(&value);
+        else
+            return OGS_ERROR;
+    }
+    if (!eplmn_digits(mcc, 3, 3) || !eplmn_digits(mnc, 2, 3))
+        return OGS_ERROR;
+    ogs_plmn_id_build(plmn, atoi(mcc), atoi(mnc), strlen(mnc));
+    return OGS_OK;
+}
+
+int amf_eplmn_parse_policy(ogs_yaml_iter_t *iter, amf_eplmn_policy_t *policy)
+{
+    bool serving = false, plmns = false, supis = false;
+    int i, j;
+    memset(policy, 0, sizeof(*policy));
+    if (ogs_yaml_iter_type(iter) != YAML_MAPPING_NODE)
+        return OGS_ERROR;
+    while (ogs_yaml_iter_next(iter)) {
+        const char *key = ogs_yaml_iter_key(iter);
+        ogs_yaml_iter_t value, item;
+        ogs_yaml_iter_recurse(iter, &value);
+        if (!strcmp(key, "serving_plmn") && !serving) {
+            if (eplmn_parse_plmn(&value, &policy->serving_plmn) != OGS_OK)
+                return OGS_ERROR;
+            serving = true;
+        } else if (!strcmp(key, "plmn") && !plmns) {
+            if (ogs_yaml_iter_type(&value) != YAML_SEQUENCE_NODE)
+                return OGS_ERROR;
+            plmns = true;
+            while (ogs_yaml_iter_next(&value)) {
+                if (policy->num_of_plmn >= OGS_NAS_MAX_PLMN)
+                    return OGS_ERROR;
+                ogs_yaml_iter_recurse(&value, &item);
+                if (eplmn_parse_plmn(&item,
+                            &policy->plmn[policy->num_of_plmn]) != OGS_OK)
+                    return OGS_ERROR;
+                policy->num_of_plmn++;
+            }
+        } else if (!strcmp(key, "authorized_supi") && !supis) {
+            if (ogs_yaml_iter_type(&value) != YAML_SEQUENCE_NODE)
+                return OGS_ERROR;
+            supis = true;
+            while (ogs_yaml_iter_next(&value)) {
+                const char *supi;
+                if (policy->num_of_supi >= AMF_EPLMN_MAX_SUPI)
+                    return OGS_ERROR;
+                ogs_yaml_iter_recurse(&value, &item);
+                if (ogs_yaml_iter_type(&item) != YAML_SCALAR_NODE)
+                    return OGS_ERROR;
+                supi = ogs_yaml_iter_value(&item);
+                if (!supi || strncmp(supi, "imsi-", 5) ||
+                        !eplmn_digits(supi + 5, 5, OGS_MAX_IMSI_BCD_LEN))
+                    return OGS_ERROR;
+                for (i = 0; i < policy->num_of_supi; i++)
+                    if (!strcmp(policy->supi[i], supi))
+                        return OGS_ERROR;
+                ogs_cpystrn(policy->supi[policy->num_of_supi++], supi,
+                        sizeof(policy->supi[0]));
+            }
+        } else
+            return OGS_ERROR;
+    }
+    if (!serving || !policy->num_of_plmn || !policy->num_of_supi)
+        return OGS_ERROR;
+    for (i = 0; i < policy->num_of_plmn; i++) {
+        if (!memcmp(&policy->serving_plmn, &policy->plmn[i], OGS_PLMN_ID_LEN))
+            return OGS_ERROR;
+        for (j = 0; j < i; j++)
+            if (!memcmp(&policy->plmn[j], &policy->plmn[i], OGS_PLMN_ID_LEN))
+                return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
+int amf_eplmn_collect(const amf_eplmn_policy_t *policy, int count,
+        const ogs_plmn_id_t *serving, const char *supi,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN])
+{
+    int i, j, k, n = 0;
+    if (!policy || !serving || !supi || !out || count < 0 ||
+            count > OGS_MAX_NUM_OF_PLMN)
+        return 0;
+    for (i = 0; i < count; i++) {
+        const amf_eplmn_policy_t *p = &policy[i];
+        if (memcmp(serving, &p->serving_plmn, OGS_PLMN_ID_LEN) ||
+                p->num_of_supi <= 0 || p->num_of_supi > AMF_EPLMN_MAX_SUPI ||
+                p->num_of_plmn <= 0 || p->num_of_plmn > OGS_NAS_MAX_PLMN)
+            continue;
+        for (j = 0; j < p->num_of_supi; j++)
+            if (!strcmp(p->supi[j], supi))
+                break;
+        if (j == p->num_of_supi)
+            continue;
+        for (j = 0; j < p->num_of_plmn; j++) {
+            if (!memcmp(serving, &p->plmn[j], OGS_PLMN_ID_LEN))
+                continue;
+            for (k = 0; k < n; k++)
+                if (!memcmp(&out[k], &p->plmn[j], OGS_PLMN_ID_LEN))
+                    break;
+            if (k == n && n < OGS_NAS_MAX_PLMN)
+                out[n++] = p->plmn[j];
+        }
+    }
+    return n;
+}
+
+int amf_ue_eplmns(amf_ue_t *ue, const ogs_plmn_id_t *serving,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN])
+{
+    if (!SECURITY_CONTEXT_IS_VALID(ue))
+        return 0;
+    return amf_eplmn_collect(self.eplmn_policy, self.num_of_eplmn_policy,
+            serving, ue->supi, out);
+}
+
+bool amf_ue_build_eplmn_nas(amf_ue_t *ue, ogs_nas_plmn_list_t *list)
+{
+    ogs_plmn_id_t plmn[OGS_NAS_MAX_PLMN];
+    int i, count = amf_ue_eplmns(ue, &ue->nr_tai.plmn_id, plmn);
+    memset(list, 0, sizeof(*list));
+    list->length = count * OGS_PLMN_ID_LEN;
+    for (i = 0; i < count; i++)
+        ogs_nas_from_plmn_id(&list->nas_plmn_id[i], &plmn[i]);
+    return count != 0;
+}
+
 static int amf_context_validation(void)
 {
     ogs_nas_gprs_timer_t gprs_timer;
@@ -152,6 +302,19 @@ static int amf_context_validation(void)
     if (self.num_of_plmn_support == 0) {
         ogs_error("No amf.plmn_support in '%s'", ogs_app()->file);
         return OGS_ERROR;
+    }
+
+    /* The serving PLMN must be local; equivalents need not be. */
+    for (int i = 0; i < self.num_of_eplmn_policy; i++) {
+        int j;
+        for (j = 0; j < self.num_of_plmn_support; j++)
+            if (!memcmp(&self.eplmn_policy[i].serving_plmn,
+                        &self.plmn_support[j].plmn_id, OGS_PLMN_ID_LEN))
+                break;
+        if (j == self.num_of_plmn_support) {
+            ogs_error("amf.equivalent_plmn serving_plmn not in plmn_support");
+            return OGS_ERROR;
+        }
     }
 
     if (self.plmn_support[0].num_of_s_nssai == 0) {
@@ -796,6 +959,31 @@ int amf_context_parse_config(void)
                         }
                     } while (ogs_yaml_iter_type(&plmn_support_array) ==
                             YAML_SEQUENCE_NODE);
+                } else if (!strcmp(amf_key, "equivalent_plmn")) {
+                    ogs_yaml_iter_t array, item;
+                    ogs_yaml_iter_recurse(&amf_iter, &array);
+                    if (ogs_yaml_iter_type(&array) != YAML_SEQUENCE_NODE ||
+                            self.num_of_eplmn_policy)
+                        return OGS_ERROR;
+                    while (ogs_yaml_iter_next(&array)) {
+                        int i;
+                        amf_eplmn_policy_t *policy;
+                        if (self.num_of_eplmn_policy >= OGS_MAX_NUM_OF_PLMN)
+                            return OGS_ERROR;
+                        policy = &self.eplmn_policy[self.num_of_eplmn_policy];
+                        ogs_yaml_iter_recurse(&array, &item);
+                        if (amf_eplmn_parse_policy(&item, policy) != OGS_OK) {
+                            ogs_error("Invalid amf.equivalent_plmn policy");
+                            return OGS_ERROR;
+                        }
+                        for (i = 0; i < self.num_of_eplmn_policy; i++)
+                            if (!memcmp(&self.eplmn_policy[i].serving_plmn,
+                                        &policy->serving_plmn, OGS_PLMN_ID_LEN)) {
+                                ogs_error("Duplicate equivalent_plmn serving_plmn");
+                                return OGS_ERROR;
+                            }
+                        self.num_of_eplmn_policy++;
+                    }
                 } else if (!strcmp(amf_key, "access_control")) {
                     ogs_yaml_iter_t access_control_array, access_control_iter;
                     ogs_yaml_iter_recurse(&amf_iter, &access_control_array);

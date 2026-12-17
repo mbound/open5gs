@@ -124,47 +124,23 @@ static uint32_t ngap_mrl_rat_restrictions(amf_ue_t *amf_ue)
     return ((uint32_t)primary << 8) | secondary;
 }
 
-/*
- * Serving PLMN (9.3.3.5) only: the AMF has no Equivalent PLMNs, Forbidden
- * Area or Service Area Restriction data, so those parts are not included.
- */
-static NGAP_MobilityRestrictionList_t *ngap_build_mobility_restriction_list(
-        ran_ue_t *ran_ue, amf_ue_t *amf_ue, ogs_plmn_id_t *serving_plmn_id)
+/* The subscription RAT list is not PLMN-specific in the AMF.
+ * Conservatively apply the same restrictions to each advertised PLMN. */
+static void ngap_mrl_add_rat(NGAP_MobilityRestrictionList_t *MobilityRestrictionList,
+        ogs_plmn_id_t *plmn_id, uint32_t bits)
 {
-    NGAP_MobilityRestrictionList_t *MobilityRestrictionList = NULL;
     NGAP_RATRestrictions_Item_t *RATRestrictionsItem = NULL;
     NGAP_ProtocolExtensionContainer_14713P360_t *extContainer = NULL;
     NGAP_RATRestrictions_Item_ExtIEs_t *extIe = NULL;
     NGAP_ExtendedRATRestrictionInformation_t *Extended = NULL;
-    uint32_t bits;
-    uint16_t primary;
-
-    ogs_assert(ran_ue);
-    ogs_assert(amf_ue);
-    ogs_assert(serving_plmn_id);
-
-    bits = ngap_mrl_rat_restrictions(amf_ue);
-    primary = bits >> 8;
-
-    MobilityRestrictionList = CALLOC(1, sizeof(*MobilityRestrictionList));
-    ogs_assert(MobilityRestrictionList);
-    ogs_asn_buffer_to_OCTET_STRING(serving_plmn_id, OGS_PLMN_ID_LEN,
-            &MobilityRestrictionList->servingPLMN);
-
-    ran_ue->mrl_rat_restrictions = bits;
-    if (!bits)
-        return MobilityRestrictionList;
-
-    MobilityRestrictionList->rATRestrictions =
-        CALLOC(1, sizeof(*MobilityRestrictionList->rATRestrictions));
-    ogs_assert(MobilityRestrictionList->rATRestrictions);
+    uint16_t primary = bits >> 8;
 
     RATRestrictionsItem = CALLOC(1, sizeof(*RATRestrictionsItem));
     ogs_assert(RATRestrictionsItem);
     ASN_SEQUENCE_ADD(&MobilityRestrictionList->rATRestrictions->list,
             RATRestrictionsItem);
 
-    ogs_asn_buffer_to_OCTET_STRING(serving_plmn_id, OGS_PLMN_ID_LEN,
+    ogs_asn_buffer_to_OCTET_STRING(plmn_id, OGS_PLMN_ID_LEN,
             &RATRestrictionsItem->pLMNIdentity);
 
     /* RAT Restriction Information: bits 0-6, bit 7 reserved */
@@ -184,7 +160,7 @@ static NGAP_MobilityRestrictionList_t *ngap_build_mobility_restriction_list(
      */
     if (!(primary & (MRL_BIT16(7) | MRL_BIT16(8) | MRL_BIT16(9) |
                     MRL_BIT16(10))) && !((bits & 0xff) & MRL_BIT8(2)))
-        return MobilityRestrictionList;
+        return;
 
     extContainer = CALLOC(1, sizeof(*extContainer));
     ogs_assert(extContainer);
@@ -217,7 +193,58 @@ static NGAP_MobilityRestrictionList_t *ngap_build_mobility_restriction_list(
     ogs_assert(Extended->secondaryRATRestriction.buf);
     Extended->secondaryRATRestriction.buf[0] = bits & 0xff;
 
-    return MobilityRestrictionList;
+
+}
+
+/* Compare the complete advertised state, including a withdrawn EPLMN list. */
+bool ngap_mrl_needed(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
+        ogs_plmn_id_t *serving, bool initial)
+{
+    ogs_plmn_id_t plmn[OGS_NAS_MAX_PLMN];
+    int n = amf_ue_eplmns(amf_ue, serving, plmn);
+    uint32_t bits = ngap_mrl_rat_restrictions(amf_ue);
+    if (initial || !ran_ue->mrl_sent)
+        return n || bits;
+    return bits != ran_ue->mrl_rat_restrictions ||
+        n != ran_ue->mrl_num_eplmn ||
+        memcmp(serving, &ran_ue->mrl_serving_plmn, OGS_PLMN_ID_LEN) ||
+        (n && memcmp(plmn, ran_ue->mrl_eplmn, n * sizeof(plmn[0])));
+}
+
+/* TS 38.413 9.3.1.85: same policy as NAS, resolved for this RAN's PLMN. */
+NGAP_MobilityRestrictionList_t *ngap_build_mobility_restriction_list(
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue, ogs_plmn_id_t *serving_plmn_id)
+{
+    NGAP_MobilityRestrictionList_t *mrl = CALLOC(1, sizeof(*mrl));
+    ogs_plmn_id_t plmn[OGS_NAS_MAX_PLMN];
+    int i, n = amf_ue_eplmns(amf_ue, serving_plmn_id, plmn);
+    uint32_t bits = ngap_mrl_rat_restrictions(amf_ue);
+    ogs_assert(mrl);
+    ogs_asn_buffer_to_OCTET_STRING(serving_plmn_id, OGS_PLMN_ID_LEN,
+            &mrl->servingPLMN);
+    if (n) {
+        mrl->equivalentPLMNs = CALLOC(1, sizeof(*mrl->equivalentPLMNs));
+        ogs_assert(mrl->equivalentPLMNs);
+        for (i = 0; i < n; i++) {
+            NGAP_PLMNIdentity_t *id = CALLOC(1, sizeof(*id));
+            ogs_assert(id);
+            ogs_asn_buffer_to_OCTET_STRING(&plmn[i], OGS_PLMN_ID_LEN, id);
+            ASN_SEQUENCE_ADD(&mrl->equivalentPLMNs->list, id);
+        }
+    }
+    if (bits) {
+        mrl->rATRestrictions = CALLOC(1, sizeof(*mrl->rATRestrictions));
+        ogs_assert(mrl->rATRestrictions);
+        ngap_mrl_add_rat(mrl, serving_plmn_id, bits);
+        for (i = 0; i < n; i++)
+            ngap_mrl_add_rat(mrl, &plmn[i], bits);
+    }
+    ran_ue->mrl_sent = true;
+    ran_ue->mrl_rat_restrictions = bits;
+    ran_ue->mrl_serving_plmn = *serving_plmn_id;
+    ran_ue->mrl_num_eplmn = n;
+    memcpy(ran_ue->mrl_eplmn, plmn, n * sizeof(plmn[0]));
+    return mrl;
 }
 
 ogs_pkbuf_t *ngap_build_ng_setup_response(void)
@@ -745,7 +772,7 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     }
 
     /* TS 38.413 9.3.1.85, TS 23.501 5.3.4.1.1 */
-    if (ngap_mrl_rat_restrictions(amf_ue) != ran_ue->mrl_rat_restrictions) {
+    if (ngap_mrl_needed(ran_ue, amf_ue, &amf_ue->nr_tai.plmn_id, false)) {
         ie = CALLOC(1, sizeof(NGAP_DownlinkNASTransport_IEs_t));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
@@ -1121,7 +1148,7 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     }
 
     /* TS 38.413 9.3.1.85, TS 23.501 5.3.4.1.1 */
-    if (ngap_mrl_rat_restrictions(amf_ue)) {
+    if (ngap_mrl_needed(ran_ue, amf_ue, &amf_ue->nr_tai.plmn_id, true)) {
         ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
@@ -1642,7 +1669,7 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     }
 
     /* TS 38.413 9.3.1.85, TS 23.501 5.3.4.1.1 */
-    if (ngap_mrl_rat_restrictions(amf_ue)) {
+    if (ngap_mrl_needed(ran_ue, amf_ue, &amf_ue->nr_tai.plmn_id, true)) {
         ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
@@ -3214,7 +3241,9 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
             &GUAMI->aMFPointer);
 
     /* TS 38.413 9.3.1.85, TS 23.501 5.3.4.1.1 */
-    if (ngap_mrl_rat_restrictions(amf_ue)) {
+    if (ngap_mrl_needed(target_ue, amf_ue,
+                ogs_plmn_id_hexdump(&target_ue->saved.nr_tai.plmn_id) ?
+                &target_ue->saved.nr_tai.plmn_id : &amf_ue->nr_tai.plmn_id, true)) {
         ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);

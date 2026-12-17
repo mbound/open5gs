@@ -63,6 +63,17 @@ typedef enum {
     REGISTRATION_STATUS_UPDATE_NEW_AMF_STATE,
 } amf_ue_context_transfer_state_t;
 
+/* Operator-configured, subscriber-scoped equivalent PLMN policy.
+ * This is independent of locally served PLMNs and roaming authorization. */
+#define AMF_EPLMN_MAX_SUPI 32
+typedef struct amf_eplmn_policy_s {
+    ogs_plmn_id_t serving_plmn;
+    int num_of_plmn;
+    ogs_plmn_id_t plmn[OGS_NAS_MAX_PLMN];
+    int num_of_supi;
+    char supi[AMF_EPLMN_MAX_SUPI][sizeof("imsi-") + OGS_MAX_IMSI_BCD_LEN];
+} amf_eplmn_policy_t;
+
 typedef struct amf_context_s {
     /* Served GUAMI */
     int num_of_served_guami;
@@ -83,6 +94,9 @@ typedef struct amf_context_s {
         int num_of_s_nssai;
         ogs_s_nssai_t s_nssai[OGS_MAX_NUM_OF_SLICE_SUPPORT];
     } plmn_support[OGS_MAX_NUM_OF_PLMN];
+
+    int num_of_eplmn_policy;
+    amf_eplmn_policy_t eplmn_policy[OGS_MAX_NUM_OF_PLMN];
 
     /* Access Control */
     int             default_reject_cause;
@@ -226,6 +240,10 @@ struct ran_ue_s {
      * none. A Downlink NAS Transport carries the list only when it differs.
      */
     uint32_t        mrl_rat_restrictions;
+    bool            mrl_sent;
+    ogs_plmn_id_t   mrl_serving_plmn;
+    int             mrl_num_eplmn;
+    ogs_plmn_id_t   mrl_eplmn[OGS_NAS_MAX_PLMN];
 
     /*
      * Secure exchange of NAS messages is established on this NAS signalling
@@ -1170,6 +1188,13 @@ void amf_context_final(void);
 amf_context_t *amf_self(void);
 
 int amf_context_parse_config(void);
+int amf_eplmn_parse_policy(ogs_yaml_iter_t *iter, amf_eplmn_policy_t *policy);
+int amf_eplmn_collect(const amf_eplmn_policy_t *policy, int count,
+        const ogs_plmn_id_t *serving, const char *supi,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN]);
+int amf_ue_eplmns(amf_ue_t *ue, const ogs_plmn_id_t *serving,
+        ogs_plmn_id_t out[OGS_NAS_MAX_PLMN]);
+bool amf_ue_build_eplmn_nas(amf_ue_t *ue, ogs_nas_plmn_list_t *list);
 int amf_context_nf_info(void);
 
 amf_gnb_t *amf_gnb_add(ogs_sock_t *sock, ogs_sockaddr_t *addr);

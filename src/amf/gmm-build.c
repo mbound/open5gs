@@ -127,6 +127,11 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
             &amf_self()->served_tai[served_tai_index].list1,
             &amf_self()->served_tai[served_tai_index].list2));
 
+    /* TS 24.501 5.3.14: UE adds the registered PLMN to this list. */
+    if (amf_ue_build_eplmn_nas(amf_ue, &registration_accept->equivalent_plmns))
+        registration_accept->presencemask |=
+            OGS_NAS_5GS_REGISTRATION_ACCEPT_EQUIVALENT_PLMNS_PRESENT;
+
     /* Set Allowed NSSAI */
     ogs_assert(amf_ue->allowed_nssai.num_of_s_nssai);
 

@@ -22,6 +22,11 @@
 
 #include "context.h"
 
+bool ngap_mrl_needed(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
+        ogs_plmn_id_t *serving, bool initial);
+NGAP_MobilityRestrictionList_t *ngap_build_mobility_restriction_list(
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue, ogs_plmn_id_t *serving_plmn_id);
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -43,6 +43,14 @@ amf:
         mnc: 70
       s_nssai:
         - sst: 1
+  # Optional EPLMN policy (independent of plmn_support and roaming access).
+  # Configure the reciprocal entry on the target AMF. Exact IMSI SUPIs
+  # only, no wildcards; no PDU session or DNN is required.
+#  equivalent_plmn:
+#    - serving_plmn: {mcc: "999", mnc: "70"}
+#      plmn:
+#        - {mcc: "999", mnc: "71"}
+#      authorized_supi: ["imsi-999703746000006"]
   security:
     integrity_order : [ NIA2, NIA1, NIA0 ]
     ciphering_order : [ NEA0, NEA1, NEA2 ]
