@@ -48,6 +48,7 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
 
     test_ue = test_ue_add_by_suci(&mobile_identity_suci, "0000000002");
     ogs_assert(test_ue);
+    ABTS_TRUE(tc, !strcmp(test_ue->supi, "imsi-999700000000020"));
 
     test_ue->nr_cgi.cell_id = 0x40001;
 
@@ -168,6 +169,14 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc,
             NGAP_ProcedureCode_id_InitialContextSetup,
             test_ue->ngap_procedure_code);
+    /* The initial Registration Accept and NGAP MRL advertise VPLMN. */
+    ABTS_INT_EQUAL(tc, OGS_NAS_5GS_REGISTRATION_ACCEPT, test_ue->gmm_message_type);
+    ABTS_INT_EQUAL(tc, 1, test_ue->num_nas_eplmn);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->nas_eplmn[0],
+                &test_self()->plmn_support[1].plmn_id, OGS_PLMN_ID_LEN));
+    ABTS_INT_EQUAL(tc, 1, test_ue->mrl.num_eplmn);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->mrl.eplmn[0],
+                &test_ue->nas_eplmn[0], OGS_PLMN_ID_LEN));
     /* Mobility Restriction List: nR-LEO (bit 3) for the Serving PLMN */
     ABTS_TRUE(tc, test_ue->mrl.present);
     ABTS_TRUE(tc, memcmp(&test_ue->mrl.serving_plmn_id,
@@ -257,6 +266,7 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, OGS_OK, rv);
 
     /* Receive HandoverRequest */
+    memset(&test_ue->mrl, 0, sizeof(test_ue->mrl));
     recvbuf = testgnb_ngap_read(ngap2);
     ABTS_PTR_NOTNULL(tc, recvbuf);
     testngap_recv(test_ue, recvbuf);
@@ -272,6 +282,10 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
                 &target_tai.plmn_id, OGS_PLMN_ID_LEN) == 0);
     ABTS_INT_EQUAL(tc, 0x10, test_ue->mrl.rat_restriction_information);
     ABTS_INT_EQUAL(tc, 0, test_ue->mrl.extended_primary);
+
+    ABTS_INT_EQUAL(tc, 1, test_ue->mrl.num_eplmn);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->mrl.eplmn[0],
+                &test_self()->plmn_support[0].plmn_id, OGS_PLMN_ID_LEN));
 
     /* Send HandoverRequestAcknowledge */
     ogs_list_for_each(&test_ue->sess_list, sess)
@@ -413,6 +427,10 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, OGS_NAS_5GS_REGISTRATION_ACCEPT,
                 test_ue->gmm_message_type);
 
+        ABTS_INT_EQUAL(tc, 1, test_ue->num_nas_eplmn);
+        ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->nas_eplmn[0],
+                    &test_self()->plmn_support[0].plmn_id, OGS_PLMN_ID_LEN));
+
         /* Send Registration complete */
         gmmbuf = testgmm_build_registration_complete(test_ue);
         ABTS_PTR_NOTNULL(tc, gmmbuf);
@@ -461,12 +479,19 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
     rv = testgnb_ngap_send(ngap2, sendbuf);
     ABTS_INT_EQUAL(tc, OGS_OK, rv);
 
+    memset(&test_ue->mrl, 0, sizeof(test_ue->mrl));
     recvbuf = testgnb_ngap_read(ngap1);
     ABTS_PTR_NOTNULL(tc, recvbuf);
     testngap_recv(test_ue, recvbuf);
     ABTS_INT_EQUAL(tc,
             NGAP_ProcedureCode_id_HandoverResourceAllocation,
             test_ue->ngap_procedure_code);
+    ABTS_TRUE(tc, test_ue->mrl.present);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->mrl.serving_plmn_id,
+                &target_tai.plmn_id, OGS_PLMN_ID_LEN));
+    ABTS_INT_EQUAL(tc, 1, test_ue->mrl.num_eplmn);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->mrl.eplmn[0],
+                &test_self()->plmn_support[1].plmn_id, OGS_PLMN_ID_LEN));
 
     ogs_list_for_each(&test_ue->sess_list, sess)
         sess->gnb_n3_addr = test_self()->gnb1_addr;
@@ -599,6 +624,9 @@ static void inter_plmn_hr_n2_handover_func(abts_case *tc, void *data)
 
     ABTS_INT_EQUAL(tc, OGS_NAS_5GS_REGISTRATION_ACCEPT,
             test_ue->gmm_message_type);
+    ABTS_INT_EQUAL(tc, 1, test_ue->num_nas_eplmn);
+    ABTS_INT_EQUAL(tc, 0, memcmp(&test_ue->nas_eplmn[0],
+                &test_self()->plmn_support[1].plmn_id, OGS_PLMN_ID_LEN));
     ABTS_INT_EQUAL(tc, 0x2000, test_ue->pdu_session_status);
 
     gmmbuf = testgmm_build_registration_complete(test_ue);

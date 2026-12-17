@@ -47,6 +47,20 @@ void testgmm_handle_registration_accept(test_ue_t *test_ue,
         test_ue->nas_5gs_guti.m_tmsi = be32toh(mobile_identity_guti->m_tmsi);
     }
 
+    test_ue->num_nas_eplmn = 0;
+    memset(test_ue->nas_eplmn, 0, sizeof(test_ue->nas_eplmn));
+    if (registration_accept->presencemask &
+            OGS_NAS_5GS_REGISTRATION_ACCEPT_EQUIVALENT_PLMNS_PRESENT) {
+        ogs_nas_plmn_list_t *list = &registration_accept->equivalent_plmns;
+        int i;
+        ogs_assert(list->length % OGS_PLMN_ID_LEN == 0);
+        test_ue->num_nas_eplmn = list->length / OGS_PLMN_ID_LEN;
+        ogs_assert(test_ue->num_nas_eplmn > 0 &&
+                test_ue->num_nas_eplmn <= OGS_NAS_MAX_PLMN);
+        for (i = 0; i < test_ue->num_nas_eplmn; i++)
+            ogs_nas_to_plmn_id(&test_ue->nas_eplmn[i], &list->nas_plmn_id[i]);
+    }
+
     test_ue->pdu_session_status = 0;
     test_ue->pdu_session_reactivation_result = 0;
     if (registration_accept->presencemask &

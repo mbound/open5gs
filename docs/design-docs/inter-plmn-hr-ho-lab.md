@@ -244,3 +244,42 @@ two-EPC tests before claiming lab acceptance. Multiple PDNs, dedicated
 bearers, IPv6, direct/indirect forwarding, full HSS roaming-policy and
 automatic ambiguous-outcome recovery remain outside this candidate's
 verified scope. NSA/N26 support is not implied by the branch name.
+
+
+## 5G SA equivalent PLMN policy
+
+The AMF supports an explicit, optional subscriber-scoped policy:
+
+```yaml
+amf:
+  equivalent_plmn:
+    - serving_plmn: {mcc: "999", mnc: "70"}
+      plmn: [{mcc: "001", mnc: "01"}]
+      authorized_supi: ["imsi-999700000000020"]
+```
+
+On the V-AMF configure the reciprocal entry with serving PLMN 001-01
+and equivalent PLMN 999-70. Preserve two- versus three-digit MNCs with
+quoted strings. No PDU session or DNN is needed for this policy.
+The serving PLMN must be locally configured in plmn_support; remote
+equivalent PLMNs need not be served by this AMF. Each serving entry
+permits up to 15 unique equivalent PLMNs and 32 exact IMSI SUPIs.
+No policy, unmatched SUPI or invalid security context means no
+equivalent PLMNs advertised. Configure only mutually authorized
+subscriber/network combinations. Equivalence is not an authorization
+to roam and does not bypass existing access, authentication, slice
+or session checks. The target AMF resolves the same subscriber against
+its local policy after N14 import; peer-provided equivalence is not
+blindly trusted. Existing subscriber RAT restrictions are conservatively
+applied to the serving and all equivalent PLMNs. This is a static lab
+policy, not dynamic UDM per-PLMN subscription or full forbidden/service
+area restriction support.
+
+The NAS Registration Accept (TS 24.501 5.3.14 and 8.2.7.1) and NGAP
+Mobility Restriction List (TS 38.413 9.3.1.85) derive from the same
+policy. Both initial context setup variants, Handover Request and
+changed-policy Downlink NAS Transport carry MRL as applicable. The
+native inter-PLMN HR N2 test now checks the decoded equivalent list
+during initial registration and both handovers/registration updates.
+The original RAN/UE and home-routed user-plane acceptance gates remain
+mandatory. Build and live test outcomes must be verified in CI.

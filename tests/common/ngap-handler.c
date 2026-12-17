@@ -87,6 +87,17 @@ static void testngap_save_mobility_restriction_list(
     memcpy(&test_ue->mrl.serving_plmn_id, list->servingPLMN.buf,
             ogs_min(list->servingPLMN.size, OGS_PLMN_ID_LEN));
 
+    if (list->equivalentPLMNs) {
+        test_ue->mrl.num_eplmn = list->equivalentPLMNs->list.count;
+        ogs_assert(test_ue->mrl.num_eplmn > 0 &&
+                test_ue->mrl.num_eplmn <= OGS_NAS_MAX_PLMN);
+        for (i = 0; i < test_ue->mrl.num_eplmn; i++) {
+            NGAP_PLMNIdentity_t *id = list->equivalentPLMNs->list.array[i];
+            ogs_assert(id && id->buf && id->size == OGS_PLMN_ID_LEN);
+            memcpy(&test_ue->mrl.eplmn[i], id->buf, OGS_PLMN_ID_LEN);
+        }
+    }
+
     for (i = 0; list->rATRestrictions &&
             i < OGS_ASN_LIST_COUNT(list->rATRestrictions); i++) {
         NGAP_RATRestrictions_Item_t *item =
